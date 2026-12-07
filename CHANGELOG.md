@@ -22,6 +22,8 @@ All notable changes to this project are documented here.
 - Compile to ES2022 (Node.js 22 is the minimum supported version).
 - Added the ISC `LICENSE` file; CI checks the npm package contents.
 - README documents that HomeKit identity depends on each accessory's type and `id`.
+- Removed unused deprecated timing constants from `lib/utils.ts` and the obsolete
+  manual `test.js` script (use `npm run scan` against a live gateway).
 
 ## [0.5.3] — 2026-11-20
 

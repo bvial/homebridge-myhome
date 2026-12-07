@@ -36,38 +36,14 @@ export function ownLevelToBrightness(level: number): number {
 
 /** Brightness blink for Light.identify */
 export const IDENTIFY_BLINK_MS = 500;
-/** @deprecated Blind runtime timings live in blindConstants.ts. */
-export const IDENTIFY_JOG_MS = 1000;
 /** Scenario auto-reset window (Switch fallback) */
 export const SCENARIO_RESET_MS = 500;
 /** Door auto-reset window (LockMechanism — momentary relay) */
 export const DOOR_RESET_MS = 3000;
-/** @deprecated Unused legacy retry timer; the controller now uses the command queue. */
-export const BLIND_MOVE_RETRY_INTERVAL_MS = 500;
-/** @deprecated Unused legacy retry count. */
-export const BLIND_MAX_MOVE_RETRIES = 30;
-/** @deprecated Use BLIND_TIMING.echoWindow from blindConstants.ts. */
-export const BLIND_COMMAND_ECHO_TIMEOUT_MS = 1000;
-/** @deprecated Use BLIND_TIMING.travelMargin from blindConstants.ts. */
-export const BLIND_INIT_CALIBRATION_MARGIN_MS = 1000;
-/** @deprecated Use BLIND_TIMING.postStopGrace from blindConstants.ts. */
-export const BLIND_POST_STOP_GRACE_MS = 150;
-/** @deprecated Unused legacy end-stop timer bound. */
-export const BLIND_END_STOP_SAFETY_MIN_MS = 1500;
-/** @deprecated Unused legacy end-stop timer bound. */
-export const BLIND_END_STOP_SAFETY_MAX_MS = 5000;
-/** @deprecated Unused legacy end-stop timer. */
-export const BLIND_END_STOP_SAFETY_MS = 3000;
-/** @deprecated Unused legacy tick interval. */
-export const BLIND_MIN_TICK_MS = 50;
-/** @deprecated Unused: a manual STOP no longer snaps to an unverified endpoint. */
-export const BLIND_END_STOP_SNAP_PCT = 5;
 /** OwnClient command-queue busy threshold — accessories should throw RESOURCE_BUSY
  *  rather than enqueue new commands when the queue is at or above this depth.
  *  Used by every accessory's `sendOrThrow()`, not just blinds. */
 export const COMMAND_QUEUE_BUSY_THRESHOLD = 50;
-/** @deprecated Use COMMAND_QUEUE_BUSY_THRESHOLD. Kept for external consumers. */
-export const BLIND_QUEUE_BUSY_THRESHOLD = COMMAND_QUEUE_BUSY_THRESHOLD;
 /** Hard cap on the OwnClient command queue (sendCommand returns false above this) */
 export const COMMAND_QUEUE_CAPACITY = 50;
 /** Per-command TCP connection timeout (gateway must ACK within this window) */

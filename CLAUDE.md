@@ -12,7 +12,7 @@ Homebridge platform plugin (`homebridge-myhome-unik`) that bridges **Legrand MyH
 npm install          # Install dependencies
 npm run build        # Compile TypeScript → dist/
 npm test             # Build + run automated test suite (node --test)
-node test.js         # Manual integration test against a real gateway (compile first)
+npm run scan -- <host>  # Live-gateway discovery tool (scan.ts)
 ```
 
 ## Architecture
@@ -210,5 +210,4 @@ When `autoDiscover: true`, the STATUS scan probes WHO 1/2/9 at 1..N, WHO 4 up to
 ## Known Issues / Quirks
 
 - `lib/OwnProtcol.ts` is intentionally misspelled ("Protcol") throughout the codebase — do not rename.
-- `test.js` is a manual live-gateway test script, not an automated test suite. It runs against compiled output in `dist/` and requires a live gateway.
 - `tsconfig.json` keeps `"ignoreDeprecations": "6.0"` intentionally: `moduleResolution: "node10"` is deprecated in TypeScript 6 but migrating to `node16` requires either switching the project to ESM or adding `resolution-mode` attributes to all `homebridge` type imports (Homebridge 2 ships as ESM). Until the project migrates to ESM output, this suppression is load-bearing.

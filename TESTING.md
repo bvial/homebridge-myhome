@@ -169,7 +169,6 @@ lib/            Sources TypeScript du plugin
 test/           Tests automatisés (node:test)
 dist/           Fichiers compilés (généré par npm run build, ignoré par git)
 scan.ts         Outil de découverte des appareils (compile → dist/scan.js)
-test.js         Test d'intégration manuel contre une vraie passerelle (nécessite npm run build)
 config.schema.json  Schéma de configuration pour l'UI Homebridge
 ```
 

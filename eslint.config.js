@@ -88,6 +88,6 @@ module.exports = [
 
     // Ignore build output and vendored files
     {
-        ignores: ['dist/**', 'node_modules/**', 'test.js'],
+        ignores: ['dist/**', 'node_modules/**'],
     },
 ];
