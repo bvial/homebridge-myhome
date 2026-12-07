@@ -136,6 +136,7 @@ function makePlatformInstance(config: Record<string, unknown>, api: MockApi): Ow
         staggerTimers: [],
         stopped: false,
         pendingPersistence: new Set(),
+        groupRefreshTargets: new Set<string>(),
         controller: Object.assign(new EventEmitter(), { sendCommand: makeSpy(), cancelQueued: () => {}, startMonitor: () => {}, commandQueue: [] as unknown[], queueSize: () => 0 }),
     };
 
@@ -480,6 +481,31 @@ describe('OwnPlatform.onAccessory', () => {
         platform.onAccessory(7, '42', '*7*8*42##');
         assert.ok(doorCalls.includes('*7*8*42##'), 'door handler must receive WHO=7 packet');
         assert.equal(lightCalls.length, 1, 'light handler must NOT receive WHO=7 packets');
+    });
+
+    it('refreshes the lights covered by an area or general command (WHO 1 p.8, p.24)', t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const api = makeMockApi();
+        const platform = makePlatformInstance({ host: '127.0.0.1', lights: [{ id: 11 }, { id: 14 }, { id: 23 }] }, api);
+        t.after(() => platform.activeHandlers.forEach(handler => handler.destroy()));
+        platform.discoverDevices();
+        const refreshed: string[] = [];
+        for (const handler of platform.activeHandlers) handler.updateStatus = () => { refreshed.push((handler as OwnLightAccessory).where); };
+        platform.onMonitor('*1*0*1##');
+        platform.onMonitor('*1*0*1##');
+        t.mock.timers.tick(999);
+        assert.deepEqual(refreshed, [], 'the bus settles first');
+        t.mock.timers.tick(1);
+        t.mock.timers.tick(200);
+        assert.deepEqual(refreshed, ['11', '14'], 'area 1 only, once per light');
+        platform.onMonitor('*1*1*0##');
+        t.mock.timers.tick(1000);
+        t.mock.timers.tick(200);
+        t.mock.timers.tick(200);
+        assert.deepEqual(refreshed, ['11', '14', '11', '14', '23'], 'general command covers every light');
+        platform.onMonitor('*1*1*23##');
+        t.mock.timers.tick(2000);
+        assert.equal(refreshed.length, 5, 'a point event needs no refresh');
     });
 
     it('logs debug for unmatched where', () => {

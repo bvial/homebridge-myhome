@@ -350,10 +350,13 @@ Default mode: light sensor (watts reported as lux). With `asOutlet: true` the me
 | `id` | integer | yes | Door entry / video door address (WHO=7) |
 | `name` | string | no | Display name |
 | `openCommand` | string | no | OWN command to send when the lock is opened (default `*7*19*<id>##`) |
-| `doorbell` | boolean | no | Add a linked `Doorbell` service that fires `SINGLE_PRESS` on incoming WHO=7 packets matching the address |
-| `ringEvents` | integer[] | no | WHO=7 event codes that ring the doorbell (e.g. `[1]`). When absent or empty, every event except the open-command echo rings |
+| `doorbell` | boolean | no | Add a linked `Doorbell` service that fires `SINGLE_PRESS` for the `ringEvents` received at the door address |
+| `ringEvents` | integer[] | with `doorbell` | WHO=7 event codes that ring the doorbell (e.g. `[8]`). Required: WHO 7 defines no standard "call" event, and `0` only means "receive video" |
 
 Exposed as `LockMechanism`. Setting the lock to UNSECURED sends the open command; the lock auto-resets to SECURED after 3 s (the relay is momentary). With `doorbell: true`, an incoming bus packet (e.g. an intercom button press) fires a HomeKit doorbell event for automation.
+To find the code, enable `doorbell` without `ringEvents`, press the door entry
+button once and read the logged `Door entry event N received` line. Broadcast
+address `0` is not accepted: it is not part of the WHO 7 address table.
 
 ## Known Limitations
 

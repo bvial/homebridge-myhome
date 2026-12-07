@@ -129,6 +129,20 @@ describe('OpenWebNet WHERE tables', () => {
         for (const where of ['0016', '123', '#300']) assert.equal(OwnProtcol.lightingAddressScope(where), 'invalid', where);
     });
 
+    it('matches area, general and group commands to the point addresses on the same bus', () => {
+        const covers = (target: string, point: string) => OwnProtcol.lightingAddressCovers(target, point);
+        assert.equal(covers('1', '14'), true);
+        assert.equal(covers('1', '23'), false);
+        assert.equal(covers('3', '0312'), true);
+        assert.equal(covers('00', '0012'), true);
+        assert.equal(covers('10', '1005'), true);
+        assert.equal(covers('0', '14'), true);
+        assert.equal(covers('#5', '14'), true);
+        assert.equal(covers('#5', '14#4#01'), false, 'a private riser group does not reach a local bus');
+        assert.equal(covers('3#4#01', '31#4#1'), true, 'interface 1 and 01 are the same bus');
+        assert.equal(covers('3#4#01', '31'), false);
+    });
+
     it('accepts WHO 18 meters 5N and actuators 7N#0 with N = 1..255 (WHO 18 p.4)', () => {
         for (const where of ['51', '5255', '71#0', '7255#0']) assert.equal(OwnProtcol.isEnergyMeterWhere(where), true, where);
         for (const where of ['1', '11', '5256', '71', '51#0']) assert.equal(OwnProtcol.isEnergyMeterWhere(where), false, where);

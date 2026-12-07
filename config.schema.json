@@ -403,7 +403,7 @@
                         },
                         "ringEvents": {
                             "title": "Doorbell event codes",
-                            "description": "WHO 7 event codes that ring the doorbell. Leave empty to ring on any event except the door release echo.",
+                            "description": "WHO 7 event codes that ring the doorbell; required for the doorbell to ring. Leave empty once to log the code received when the door entry button is pressed.",
                             "type": "array",
                             "required": false,
                             "items": { "type": "integer", "minimum": 0 }

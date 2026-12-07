@@ -1,7 +1,7 @@
 {
   "name": "homebridge-myhome-unik",
   "displayName": "MyHome (Legrand / BTicino)",
-  "version": "0.5.3",
+  "version": "0.6.0-beta.1",
   "description": "MyHome Legrand plugin for homebridge",
   "license": "ISC",
   "keywords": [

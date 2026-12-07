@@ -62,6 +62,24 @@ export class OwnProtcol {
         return 'invalid';
     }
 
+    /** True when a general, area or group WHO 1/2 address covers a point address on the same bus. */
+    static lightingAddressCovers(target: string, point: string): boolean {
+        const split = (where: string) => {
+            const m = where.match(/^(.*?)(?:#4#(\d{1,2}))?$/)!;
+            return { base: m[1], bus: m[2] === undefined ? '' : m[2].padStart(2, '0') };
+        };
+        const t = split(target);
+        const p = split(point);
+        const scope = OwnProtcol.lightingAddressScope(target);
+        if (scope === 'general' && t.bus === '') return true;
+        if (t.bus !== p.bus || OwnProtcol.lightingAddressScope(point) !== 'point') return false;
+        // Group membership is configured in the devices; any point on the bus may belong.
+        if (scope === 'general' || scope === 'group' || t.base === '100') return true;
+        if (scope !== 'area') return false;
+        const area = p.base.length === 2 ? p.base[0] : p.base.startsWith('00') || p.base.startsWith('10') ? p.base.slice(0, 2) : String(Number(p.base.slice(0, 2)));
+        return area === t.base;
+    }
+
     /** WHO 18 p.4: DIM 113 applies to power meters 5N and actuators 7N#0 (N = 1..255). */
     static isEnergyMeterWhere(where: string): boolean {
         return /^(?:5(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])|7(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])#0)$/.test(where);

@@ -4,6 +4,25 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.6.0-beta.1] — 2026-12-07
+
+Beta for field testing on an F454: three behaviour changes come from the
+OpenWebNet specifications and still need confirmation on real gateways.
+
+### Changed — to verify on the installation
+- **Monitor keep-alive (WHO 13 p.6-7):** once the gateway has been seen echoing
+  the `*#13**15##` reply on the monitor session, only that echo proves the
+  monitor alive. A half-open monitor socket is now rebuilt after about two
+  minutes instead of waiting for TCP keepalive. Gateways that never echo keep
+  the previous behaviour.
+- **Lights after area, general or group commands (WHO 1 p.8, p.24):** WHO 1
+  does not promise one event per light, so the covered lights are queried one
+  second after such a command (e.g. a wall "all off" button).
+- **Doorbell (WHO 7 p.5) — breaking:** it rings only for the configured
+  `ringEvents`. Without them, each event received at the door address is
+  logged with its code so it can be added. Broadcast address `0`, which is not
+  part of the WHO 7 address table, is no longer accepted.
+
 ### Fixed
 - An invalid `expose` value, or `expose: "matter"` on a bridge without Matter,
   no longer stops the whole Homebridge bridge. The plugin logs the error, does

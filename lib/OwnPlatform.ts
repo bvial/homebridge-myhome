@@ -26,6 +26,9 @@ import {
     DoorConfig,
 } from './OwnAccessory';
 
+/** Lets the bus settle after a multi-device lighting command before querying. */
+const GROUP_REFRESH_DELAY_MS = 1000;
+
 interface MyHomeConfig extends PlatformConfig {
     expose?: 'homekit' | 'matter' | 'both';
     host?: string;
@@ -74,6 +77,8 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
     // any code path that reaches an accessory handler is guaranteed to have it set.
     controller!: OwnClient;
     private staggerTimers: ReturnType<typeof setTimeout>[];
+    private groupRefreshTimer?: ReturnType<typeof setTimeout>;
+    private readonly groupRefreshTargets = new Set<string>();
     // Matter-only devices use an unpublished HAP service container for the existing
     // device controller. Both adapters share that controller and its timers.
     private virtualAccessories = new Set<string>();
@@ -199,6 +204,7 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
             this.matterBridge?.destroy();
             for (const t of this.staggerTimers) clearTimeout(t);
             this.staggerTimers = [];
+            clearTimeout(this.groupRefreshTimer);
             for (const handler of this.activeHandlers) handler.destroy();
             this.flushPersistence();
             this.activeHandlers = [];
@@ -400,6 +406,9 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
             const info = OwnProtcol.extractPacketInfo(packet);
             switch (info.who) {
                 case WHO.light:
+                    if (info.where && OwnProtcol.lightingAddressScope(info.where) !== 'point') this.scheduleGroupRefresh(info.where);
+                    this.onAccessory(info.who, info.where, packet);
+                    break;
                 case WHO.automation:
                 case WHO.temperature:
                 case WHO.auxiliary:
@@ -446,6 +455,28 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
             return;
         }
         for (const h of handlers) h.onData(packet);
+    }
+
+    /**
+     * WHO 1 p.8/p.24 does not promise one event per light after a general, area
+     * or group command (WHO 2 does for blinds). Query the lights it may cover.
+     */
+    private scheduleGroupRefresh(where: string): void {
+        if (this.stopped) return;
+        this.groupRefreshTargets.add(where);
+        if (this.groupRefreshTimer) return;
+        this.groupRefreshTimer = setTimeout(() => {
+            this.groupRefreshTimer = undefined;
+            const targets = [...this.groupRefreshTargets];
+            this.groupRefreshTargets.clear();
+            const lights = this.activeHandlers.filter((h): h is OwnLightAccessory =>
+                h instanceof OwnLightAccessory && targets.some(target => OwnProtcol.lightingAddressCovers(target, h.where)));
+            if (lights.length === 0) return;
+            this.log.debug('Refreshing %d light(s) after group command(s) %s', lights.length, targets.join(', '));
+            lights.forEach((light, index) => {
+                this.staggerTimers.push(setTimeout(() => { if (!light.destroyed) light.updateStatus(); }, index * STATUS_UPDATE_STAGGER_MS));
+            });
+        }, GROUP_REFRESH_DELAY_MS);
     }
 
     updateAccessoriesStatus(): void {

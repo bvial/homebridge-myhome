@@ -153,6 +153,12 @@ The plugin connects to a Legrand gateway over **raw TCP on port 20000** using th
 - **`OwnContactAccessory`**: `protocol` selects legacy WHO 9 `auxiliary` or standard WHO 25 `dry-contact`/`ir`. WHO 25 uses 31#0/1 and 32#0/1 at 3N addresses. 31 means closed for a contact and detected for IR; polarity must not be conflated. `sensorType` selects the HAP/Matter presentation. CEN button frames are ignored rather than routed as contact events.
 - **`OwnEnergyAccessory`**: Default mode is `LightSensor` with watts displayed as lux (legacy). Optional `asOutlet: true` config exposes it as `Outlet` with the Eve Consumption custom characteristic (UUID `E863F10D-079E-48FF-8F27-9C2605A29F52`) for proper Eve.app integration. Polls every 30s.
 
+- **Lighting group commands**: WHO 1 general/area/group frames (`0`, `1`..`9`, `00`,
+  `10`, `#G`, with optional `#4#I`) schedule one debounced status query of the
+  covered point lights. Point addresses are the only accessory addresses.
+- **`OwnDoorAccessory`**: the doorbell rings only for `ringEvents`; unmatched
+  events are logged with their code. WHO 7 has no broadcast address `0`.
+
 ### Service-flip cleanup
 
 When `asOutlet` or `sensorType` is changed in config, the accessory removes the previously-registered service of the other type at next startup so that only one primary service remains. This prevents both LightSensor+Outlet (or multiple sensor variants) from being attached to the same accessory. The scenario accessory also removes any leftover `StatelessProgrammableSwitch` service from the deprecated `asButton: true` mode.
@@ -161,6 +167,8 @@ When `asOutlet` or `sensorType` is changed in config, the accessory removes the 
 
 `OwnMonitor` (in `OwnNet.ts`) is the single reconnect mechanism:
 - After 30 s without a packet, sends a keep-alive probe (`*#13**15##` via WHO=13).
+- WHO 13 forwards the probe reply to the monitor. Once `probeEchoSeen`, a command
+  ACK alone no longer resets the failure count: only monitor traffic does.
 - Successful keep-alive summaries are logged at most every ten minutes, with a
   fresh confirmation after a failed probe or reconnection.
 - Incoming monitor traffic resets consecutive failures and cancels a pending

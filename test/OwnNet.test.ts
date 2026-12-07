@@ -895,6 +895,40 @@ describe('OwnMonitor reconnect logic', () => {
         });
     }
 
+    it('once the gateway has echoed a probe, a command ACK alone no longer proves the monitor alive', t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const client = makeMockClient();
+        const connections: OwnConnection[] = [];
+        client.newConnection = () => {
+            const connection = new OwnConnection('127.0.0.1', 20000, '', MODE.MONITOR, client.log);
+            connection.connect = () => {
+                connection.conn = new Socket();
+                connection.state = STATE.CONNECTED;
+                connection.emit('connected');
+            };
+            connections.push(connection);
+            return connection;
+        };
+        const monitor = new OwnMonitor(client as unknown as OwnClient);
+        t.after(() => monitor.stop());
+        monitor.connect();
+        monitor.restartConnection();
+        connections[0].onData('*#13**15*200##');
+        client.commands[0].done!('*#*1##', 0);
+        assert.equal(monitor.probeEchoSeen, true);
+        assert.equal(monitor.nbCheck, 0, 'the echo resets the failure series');
+        // Half-open monitor: probes are acknowledged but their echo never arrives.
+        for (let i = 1; i <= 3; i++) {
+            monitor.restartConnection();
+            client.commands[i].done!('*#*1##', 0);
+        }
+        assert.equal(monitor.nbCheck, 3);
+        monitor.restartConnection();
+        assert.notEqual(monitor.reconnectTimeout, undefined, 'a silent monitor is rebuilt');
+        t.mock.timers.tick(30000);
+        assert.equal(connections.length, 2);
+    });
+
     it('nbCheck increments on each restartConnection call when < 3 (probe resolved between ticks)', () => {
         const client = makeMockClient();
         const monitor = new OwnMonitor(client as unknown as OwnClient);

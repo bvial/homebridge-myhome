@@ -836,7 +836,7 @@ describe("OwnDoorAccessory", () => {
         const p = makeMockPlatform();
         const a = makeMockAccessory();
         a.addService("AccessoryInformation");
-        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 93, doorbell: true });
+        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 93, doorbell: true, ringEvents: [8] });
         assert.ok(a.services["Doorbell"], "Doorbell service must be created");
         h.onData("*7*8*93##");
         assert.equal(a.services["Doorbell"].characteristics["ProgrammableSwitchEvent"].value, 0, "SINGLE_PRESS must fire on ring");
@@ -855,7 +855,7 @@ describe("OwnDoorAccessory", () => {
         const p = makeMockPlatform();
         const a = makeMockAccessory();
         a.addService("AccessoryInformation");
-        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 95, doorbell: true });
+        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 95, doorbell: true, ringEvents: [8, 19] });
         const svc = a.services["Doorbell"];
         // Pre-set to ensure we can detect change. Trigger a real ring first to validate test setup.
         h.onData("*7*8*95##");
@@ -890,28 +890,35 @@ describe("OwnDoorAccessory", () => {
             { id: 94, doorbell: true, ringEvents: ["8"] as unknown as number[] }), /ringEvents/);
     });
 
-    it("doorbell fires on broadcast packets (where=0)", () => {
+    it("without ringEvents, the doorbell never rings but logs the received event code", () => {
         const p = makeMockPlatform();
+        const warnings: string[] = [];
+        const infos: unknown[][] = [];
+        p.log.warn = ((msg: string) => { warnings.push(msg); }) as typeof p.log.warn;
+        p.log.info = ((...args: unknown[]) => { infos.push(args); }) as typeof p.log.info;
         const a = makeMockAccessory();
         a.addService("AccessoryInformation");
         const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 96, doorbell: true });
+        assert.equal(warnings.length, 1, "startup explains how to configure ringEvents");
         const svc = a.services["Doorbell"];
-        h.onData("*7*8*0##");
-        assert.equal(svc.characteristics["ProgrammableSwitchEvent"].value, 0, "broadcast ring must fire doorbell");
+        svc.characteristics["ProgrammableSwitchEvent"].value = -1;
+        h.onData("*7*0*96*##");
+        assert.equal(svc.characteristics["ProgrammableSwitchEvent"].value, -1, "WHAT 0 is Receive Video (WHO 7 p.5), not a ring");
+        assert.ok(infos.some(args => args.includes("0")), "the event code is logged to help configuration");
         h.destroy();
     });
 
-    it("checkWhere accepts where=0 broadcast when doorbell enabled", () => {
+    it("does not accept where=0: WHO 7 defines no broadcast address", () => {
         const p = makeMockPlatform();
         const a = makeMockAccessory();
         a.addService("AccessoryInformation");
-        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 97, doorbell: true });
-        assert.ok(h.checkWhere("0"), "doorbell-enabled door must accept broadcast");
-        const a2 = makeMockAccessory();
-        a2.addService("AccessoryInformation");
-        const h2 = new OwnDoorAccessory(p as unknown as P, a2 as unknown as A, { id: 98 });
-        assert.ok(!h2.checkWhere("0"), "non-doorbell door must NOT match where=0");
-        h.destroy(); h2.destroy();
+        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 97, doorbell: true, ringEvents: [8] });
+        assert.ok(!h.checkWhere("0"));
+        const svc = a.services["Doorbell"];
+        svc.characteristics["ProgrammableSwitchEvent"].value = -1;
+        h.onData("*7*8*0##");
+        assert.equal(svc.characteristics["ProgrammableSwitchEvent"].value, -1);
+        h.destroy();
     });
 
     it("LockCurrentState.onGet tracks state across the post-open window", () => {
@@ -933,7 +940,7 @@ describe("OwnDoorAccessory", () => {
         const p = makeMockPlatform();
         const a = makeMockAccessory();
         a.addService("AccessoryInformation");
-        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 99, doorbell: true, openCommand: "*7*40*99##" });
+        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 99, doorbell: true, ringEvents: [8, 40], openCommand: "*7*40*99##" });
         const svc = a.services["Doorbell"];
         svc.characteristics["ProgrammableSwitchEvent"].value = -1;
         // Echo of custom open command (event=40) should NOT fire doorbell

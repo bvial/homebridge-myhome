@@ -177,7 +177,7 @@ describe('Shared MyHome device interface', () => {
     it('publishes door relay resets and repeated doorbell events without suppressing them', t => {
         t.mock.timers.enable({ apis: ['setTimeout'] });
         const { accessory, api, acc } = setup();
-        const device = new OwnDoorAccessory(api, acc, { id: 7, doorbell: true });
+        const device = new OwnDoorAccessory(api, acc, { id: 7, doorbell: true, ringEvents: [19, 20] });
         const events: DeviceEvent[] = [];
         device.subscribe(event => events.push(event));
         try {

@@ -348,6 +348,12 @@ export class OwnMonitor extends EventEmitter {
     checkInFlight: boolean;
     private stopped = false;
     private nextHealthyLogAt = 0;
+    /**
+     * WHO 13 p.6-7 / Intro p.14: the gateway forwards the probe reply to the
+     * monitor session. Once seen, only that echo proves the monitor is alive;
+     * gateways that never echo keep the command ACK as their health signal.
+     */
+    probeEchoSeen = false;
 
     constructor(client: OwnClient) {
         super();
@@ -393,6 +399,15 @@ export class OwnMonitor extends EventEmitter {
             this.emit('close');
         });
         this.connection.on('packet', (data: string) => {
+            if (/^\*#13\*\*15\*\d+##$/.test(data)) {
+                if (!this.probeEchoSeen) this.client.log.debug('Monitor: gateway echoes keep-alive replies; the monitor session is now verified directly');
+                this.probeEchoSeen = true;
+                const now = Date.now();
+                if (now >= this.nextHealthyLogAt) {
+                    this.client.log.debug('Monitor: keep-alive echo received, connection healthy');
+                    this.nextHealthyLogAt = now + 10 * 60_000;
+                }
+            }
             this.reconnectAttempts = 0;
             this.resetCheck();
             this.resetAutoConnectTimeout();
@@ -428,6 +443,10 @@ export class OwnMonitor extends EventEmitter {
                         this.client.log.warn('Monitor: keep-alive OK but monitor disconnected, reconnecting now');
                         this.reconnectAttempts++;
                         this.connect();
+                    } else if (this.probeEchoSeen) {
+                        // The command session works; the monitor echo (handled by the
+                        // packet listener) must confirm that the monitor socket does too.
+                        this.client.log.debug('Monitor: keep-alive acknowledged, waiting for its monitor echo');
                     } else {
                         // Summarize successful probes at most every ten minutes;
                         // a failed probe or reconnect allows an immediate recovery log.

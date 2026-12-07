@@ -555,6 +555,11 @@ export class OwnDoorAccessory extends OwnAccessory {
             }
             if (config.ringEvents.length > 0) this.ringEvents = new Set(config.ringEvents.map(String));
         }
+        // WHO 7 defines no "call" event: WHAT 0 is only "Receive Video" (p.5).
+        if (this.doorbellEnabled && !this.ringEvents) {
+            this.log.warn('[%s] Doorbell has no "ringEvents": it will not ring. Press the door entry button once; '
+                + 'the event code received is logged, then add it to "ringEvents".', this.id);
+        }
         this.resetTimeout = undefined;
         this.doorbellService = null;
         this.currentLockState = this.Characteristic.LockCurrentState.SECURED;
@@ -562,7 +567,7 @@ export class OwnDoorAccessory extends OwnAccessory {
         // Extract the WHO=7 event code we send when releasing the door, so we can
         // filter the gateway echo from triggering a spurious doorbell ring.
         const m = this.openCommand.match(/^\*7\*(\d+)\*/);
-        this.openEventCode = m ? m[1] : null;
+        this.openEventCode = m ? String(Number(m[1])) : null;
 
         this.lockService = this.initPrimaryService(this.Service.LockMechanism, 'Door', true);
 
@@ -625,35 +630,30 @@ export class OwnDoorAccessory extends OwnAccessory {
         this.setFaultOnline(this.lockService, online);
     }
 
-    /** Doorbell-typed accessories also accept WHO=7 broadcasts (where=0). */
     checkWhere(where: string): boolean {
-        // Match own id (lock ops always come back for this address) plus
-        // broadcast where=0 packets (intercom incoming-call broadcasts).
-        const idNum = parseInt(where, 10);
-        if (idNum === this.id) return true;
-        return this.doorbellEnabled && idNum === 0;
+        return parseInt(where, 10) === this.id;
     }
 
     onData(packet: string): void {
         if (!this.doorbellEnabled || !this.doorbellService) return;
-        // Accept *7*<event>*<addr>## where addr is digits, including '0' broadcast.
+        // WHO 7 p.5 events may end with an empty tag: *7*<event>*<where>*##.
         // Skip our own open command's event echo to avoid firing the doorbell on user-initiated opens.
         const m = packet.match(/^\*7\*(\d+)\*(\d+)\*?##$/);
-        if (!m) return;
-        const event = m[1];
-        const where = m[2];
+        if (!m || parseInt(m[2], 10) !== this.id) return;
+        const event = String(Number(m[1]));
         if (event === this.openEventCode) {
             this.log.debug('[%s] Doorbell ignoring open echo (event=%s)', this.id, event);
             return;
         }
-        if (this.ringEvents && !this.ringEvents.has(String(Number(event)))) {
+        if (!this.ringEvents) {
+            this.log.info('[%s] Door entry event %s received; add %s to "ringEvents" if it is the doorbell', this.id, event, event);
+            return;
+        }
+        if (!this.ringEvents.has(event)) {
             this.log.debug('[%s] Doorbell ignoring event %s (not in ringEvents)', this.id, event);
             return;
         }
-        const whereNum = parseInt(where, 10);
-        const targetsThisDoor = whereNum === this.id || whereNum === 0;
-        if (!targetsThisDoor) return;
-        this.log.info(`[${this.id}] Doorbell ring (event=${event} where=${where})`);
+        this.log.info(`[${this.id}] Doorbell ring (event=${event})`);
         this.doorbellService.updateCharacteristic(
             this.Characteristic.ProgrammableSwitchEvent,
             this.Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS,
