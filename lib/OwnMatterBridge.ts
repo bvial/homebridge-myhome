@@ -245,7 +245,9 @@ export class OwnMatterBridge {
                         if ((selected !== 'heat' && selected !== 'cool') || (requestedMode !== 0 && requestedMode !== 1 && requestedMode !== 2)) {
                             throw this.protocolError('InvalidInState', 'Choose manual heating or cooling before changing its setpoint');
                         }
-                        return this.setTemperature(record, temperature(state.targetTemperature) + this.numberInRange(args?.amount, -128, 127) * 10, selected);
+                        // Matter SetpointRaiseLower: a step past the limits sets the limit.
+                        const raised = temperature(state.targetTemperature) + this.numberInRange(args?.amount, -128, 127) * 10;
+                        return this.setTemperature(record, clamp(raised, 500, 3000), selected);
                     },
                 };
                 accessory.parts = [{

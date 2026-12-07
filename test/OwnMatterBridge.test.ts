@@ -248,6 +248,16 @@ describe('OwnMatterBridge mappings', () => {
         assert.deepEqual(thermostat.device.commands, [{ type: 'temperature', value: 22 }]);
     });
 
+    it('clamps SetpointRaiseLower to the 5..30 °C limits instead of rejecting it', async t => {
+        const f = fixture(); t.after(() => f.bridge.destroy());
+        const thermostat = f.entry('thermostat', {}, { mode: 'heat', temperature: 21, targetTemperature: 29.5 });
+        await f.bridge.sync([thermostat]);
+        await command(f.registered[0], 'thermostat', 'setpointRaiseLower', { mode: 0, amount: 10 });
+        thermostat.device.change({ targetTemperature: 5.5 });
+        await command(f.registered[0], 'thermostat', 'setpointRaiseLower', { mode: 0, amount: -10 });
+        assert.deepEqual(thermostat.device.commands, [{ type: 'temperature', value: 30 }, { type: 'temperature', value: 5 }]);
+    });
+
     it('uses contact polarity, occupancy and alarm states appropriate to each sensor', async t => {
         const f = fixture(); t.after(() => f.bridge.destroy());
         const kinds = ['contact', 'motion', 'occupancy', 'leak', 'smoke', 'co'];

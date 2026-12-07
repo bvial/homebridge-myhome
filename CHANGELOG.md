@@ -18,6 +18,8 @@ All notable changes to this project are documented here.
 - Matter: dimming with Move only sends a bus command when the 10 % OWN level
   changes, instead of one TCP command every 250 ms.
 - Matter: an unknown room temperature is published as `null` instead of 0 °C.
+- Matter: SetpointRaiseLower past 5 or 30 °C now sets the limit instead of
+  failing with a constraint error.
 - `npm run scan`: drafted blinds use `time: 30` and `calibrateOnStart: false`
   (no full closing at every restart), concurrency follows the detected gateway
   model, colliding WHO 9/WHO 25 contact ids are made unique, and an invalid
