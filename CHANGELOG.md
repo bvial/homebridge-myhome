@@ -13,6 +13,19 @@ All notable changes to this project are documented here.
 - Unrelated packets routed to a contact sensor are logged at debug level
   instead of as errors.
 
+- Thermostat: switching an OFF zone to Heat/Cool reuses the last valid
+  setpoint instead of the 5 °C display clamp of a reported 0 °C setpoint.
+- Matter: dimming with Move only sends a bus command when the 10 % OWN level
+  changes, instead of one TCP command every 250 ms.
+- Matter: an unknown room temperature is published as `null` instead of 0 °C.
+- `npm run scan`: drafted blinds use `time: 30` and `calibrateOnStart: false`
+  (no full closing at every restart), concurrency follows the detected gateway
+  model, colliding WHO 9/WHO 25 contact ids are made unique, and an invalid
+  port is rejected.
+- `autoDiscoverMaxAddr` outside 1..99 is reported and replaced by 20.
+- Config UI: scenario address `0` and malformed light addresses are rejected;
+  blind travel time defaults to 30 s.
+
 ### Added
 - Door `ringEvents` option: restrict the doorbell to specific WHO 7 event
   codes. Without it, behaviour is unchanged.

@@ -5,6 +5,7 @@ export interface ScanArgs {
     maxAddr: number;
     verbose: boolean;
     invalidMaxAddr: boolean;
+    invalidPort: boolean;
 }
 
 /** Parse scan options separately from the optional port and password. */
@@ -30,12 +31,16 @@ export function parseScanArgs(argv: readonly string[]): ScanArgs {
 
     const maxAddrRaw = Number(maxAddrValue);
     const maxAddrValid = /^\d+$/.test(maxAddrValue ?? '') && Number.isInteger(maxAddrRaw) && maxAddrRaw >= 1 && maxAddrRaw <= 999;
+    const portText = positional[1] ?? '20000';
+    const port = Number(portText);
+    const portValid = /^\d+$/.test(portText) && port >= 1 && port <= 65535;
     return {
         host: positional[0] ?? '',
-        port: parseInt(positional[1] ?? '20000', 10),
+        port: portValid ? port : 20000,
         password: positional[2] ?? '',
         maxAddr: maxAddrValid ? maxAddrRaw : 20,
         verbose,
         invalidMaxAddr: maxAddrProvided && !maxAddrValid,
+        invalidPort: !portValid,
     };
 }

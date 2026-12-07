@@ -399,6 +399,19 @@ describe('OwnMatterBridge lifecycle', () => {
         });
     }
 
+    it('slow move only sends a bus command when the 10% OWN level changes', async t => {
+        t.mock.timers.enable({ apis: ['setInterval'] });
+        const f = fixture(); t.after(() => f.bridge.destroy());
+        const light = f.entry('light', { dimmer: true }, { on: true, brightness: 50 });
+        await f.bridge.sync([light]);
+        await command(f.registered[0], 'levelControl', 'move', { moveMode: 0, rate: 10 });
+        for (let i = 0; i < 40; i++) { t.mock.timers.tick(250); await settle(); }
+        const levels = light.device.commands.map(c => (c as { value: number }).value);
+        assert.ok(levels.length > 0 && levels.length <= 4, `expected a few step changes, got ${levels.length}`);
+        const ownLevels = levels.map(v => Math.round(v / 10));
+        assert.equal(new Set(ownLevels).size, ownLevels.length, 'no OWN level may be sent twice');
+    });
+
     it('cancels dimming as soon as HomeKit queues OFF, including while a brightness ACK is pending', async t => {
         t.mock.timers.enable({ apis: ['setInterval'] });
         const f = fixture(); t.after(() => f.bridge.destroy());

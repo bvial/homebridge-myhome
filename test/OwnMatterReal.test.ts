@@ -277,14 +277,16 @@ describe('OwnMatterBridge with real Homebridge Matter endpoints', { timeout: 300
         const dimmer = f.entry('light', { dimmer: true }, { on: true, brightness: 50 });
         const blind = f.entry('blind', {}, { position: 40, targetPosition: 70 });
         const thermostats = ['heat', 'cool', 'both'].map(matterMode => f.entry('thermostat', { matterMode }, { mode: 'auto', activeMode: matterMode === 'cool' ? 'cool' : 'heat', temperature: 21, targetTemperature: 20 }));
+        const unmeasured = f.entry('thermostat', {}, { mode: 'heat', targetTemperature: 20 });
         const sensors = ['contact', 'motion', 'occupancy', 'leak', 'smoke', 'co'].map(sensorType => f.entry('contact', { sensorType }, { triggered: false }));
         const energy = f.entry('energy', {}, { watts: 250 });
         const door = f.entry('door', { doorbell: true }, { locked: true });
         const scenario = f.entry('scenario', {}, { on: false });
-        const entries = [light, dimmer, blind, ...thermostats, ...sensors, energy, door, scenario];
+        const entries = [light, dimmer, blind, ...thermostats, unmeasured, ...sensors, energy, door, scenario];
         await f.bridge.sync(entries);
         await f.settle();
-        assert.equal(f.accessories.size, 15);
+        assert.equal(f.accessories.size, 16);
+        assert.equal(f.state(unmeasured, 'thermostat').localTemperature, null, 'an unknown measurement is null, not 0 °C');
         const info = f.state(light, 'bridgedDeviceBasicInformation');
         assert.equal(info.reachable, false);
         assert.equal(Buffer.byteLength(String(info.nodeLabel)) <= 32, true);

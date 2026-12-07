@@ -114,6 +114,17 @@ describe('Thermostat bus precedence and cancellation', () => {
         assert.equal(f.device.snapshot().activeMode, 'off', 'an old ON from another output must not survive reconnect');
     });
 
+    it('does not switch an OFF zone to manual mode at the clamped 5 °C display value', async t => {
+        const f = fixture(t);
+        f.device.onData('*4*110#0215*#0#1##');
+        f.device.onData('*4*303*#0#1##');
+        f.device.updateCharacteristicTargetTemperature(0);
+        assert.equal(f.device.snapshot().targetTemperature, 5, 'HAP display stays in range');
+        const writing = f.mode.handleSetRequest(Characteristic.TargetHeatingCoolingState.HEAT);
+        f.connections[0].onData(PKT.ACK); await writing;
+        assert.deepEqual(f.sent, ['*#4*#0#1*#14*0215*1##'], 'the last valid setpoint is reused');
+    });
+
     it('keeps a pending HomeKit setpoint write valid through actuator telemetry', async t => {
         const f = fixture(t);
         f.device.onData('*4*110#0220*#0#1##');
@@ -136,7 +147,7 @@ describe('Thermostat bus precedence and cancellation', () => {
         f.device.onData('*#4*1#0*20*0##');
         f.device.onData('*#4*1#1*0*0999##');
         assert.equal(f.device.snapshot().activeMode, 'heat');
-        assert.equal(f.device.snapshot().temperature, 0);
+        assert.equal(f.device.snapshot().temperature, undefined, 'foreign data must not set a measurement');
     });
 
     it('refreshes authoritative DIM 19 data rather than replacing it with one output OFF', t => {

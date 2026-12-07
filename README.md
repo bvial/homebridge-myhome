@@ -106,7 +106,8 @@ npm run scan -- 192.168.1.35 20000 12345 --verbose
 The tool runs two phases:
 1. **CONFIG scan** — queries the gateway's internal device list (F454/F455 only)
 2. **STATUS scan** — probes basic addresses 1..N, thermostat zones up to 99,
-   meters at `5N` and dry-contact interfaces at `3N`
+   meters at `5N` and dry-contact interfaces at `3N`. The number of parallel
+   connections follows the detected gateway model, as in the plugin.
 
 Discovery requires a matching state reply, not just an ACK. An ACK only confirms
 gateway acceptance of the request. Devices whose firmware returns no state reply
@@ -114,7 +115,10 @@ must be configured manually; they are not replaced with guessed accessories.
 
 The output is a JSON fragment you paste into your Homebridge platform config, then adjust:
 - Rename entries to meaningful names
-- Set `time` (travel seconds) for blinds
+- Set `time` (travel seconds) for blinds. Drafted blinds use `time: 30` and
+  `calibrateOnStart: false`, so they do not close fully at every restart
+- If a WHO 25 contact shares its number with a WHO 9 contact, its draft `id`
+  is shifted by 1000 and its bus address is kept in `where`
 - Set `timeSlat` / `slatPercent` for venetian blinds
 - Verify `zone` for thermostats
 - Add `"dimmer": true` for dimmer-capable lights

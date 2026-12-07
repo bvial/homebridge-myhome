@@ -205,7 +205,7 @@ The gateway responds with `*#13**15*<code>##`; if no data packet is received bef
 
 When `autoDiscover: true`, the STATUS scan probes WHO 1/2/9 at 1..N, WHO 4 up to min(N,99), WHO 18 at 5N and WHO 25 at 3N. An ACK alone never establishes device presence: a matching state reply is required. Placeholder UUIDs remain `myhome-auto-${who}-${id}` and promotion compares full bus addresses. Blinds default to `time: 30`, `calibrateOnStart: false`. WHO 25 placeholders use explicit raw WHERE and `protocol: "dry-contact"`; users should select IR presentation when appropriate. Scenarios and doors require manual configuration.
 
-`startMonitor()` is deferred until the auto-discovery scan resolves (typically 2–9 s) to avoid saturating the command queue with concurrent monitor keep-alive probes during the scan. The shared scan logic lives in [lib/scanHelper.ts](lib/scanHelper.ts) and is also used by the standalone `scan.ts` CLI tool.
+`startMonitor()` is deferred until the auto-discovery scan resolves (typically 2–9 s) to avoid saturating the command queue with concurrent monitor keep-alive probes during the scan. The shared scan logic lives in [lib/scanHelper.ts](lib/scanHelper.ts) and is also used by the standalone `scan.ts` CLI tool, together with [lib/scanDraft.ts](lib/scanDraft.ts) (draft config, same defaults as placeholders) and [lib/gatewayModels.ts](lib/gatewayModels.ts) (model names and concurrency).
 
 ## Known Issues / Quirks
 

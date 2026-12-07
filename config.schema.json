@@ -96,7 +96,8 @@
                             "title": "Custom WHERE address",
                             "description": "Optional raw OpenWebNet WHERE address for special relay configurations (e.g. \"68#4#01\"). Defaults to id.",
                             "type": "string",
-                            "required": false
+                            "required": false,
+                            "pattern": "^#?[0-9]+(#[0-9]+)*$"
                         }
                     }
                 }
@@ -131,7 +132,8 @@
                             "type": "number",
                             "required": false,
                             "minimum": 0.1,
-                            "maximum": 3600
+                            "maximum": 3600,
+                            "default": 30
                         },
                         "timeUp": {
                             "title": "Opening travel time (s)",
@@ -269,7 +271,7 @@
                             "description": "Required module address (01..99), optionally on a local bus, e.g. 23 or 23#4#01. Address 0 is not a general scenario address.",
                             "type": "string",
                             "required": true,
-                            "pattern": "^[0-9]{1,2}(#4#[0-9]{1,2})?$"
+                            "pattern": "^(0?[1-9]|[1-9][0-9])(#4#[0-9]{1,2})?$"
                         },
                         "name": {
                             "title": "Name",

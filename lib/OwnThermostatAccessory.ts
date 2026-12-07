@@ -26,7 +26,11 @@ export class OwnThermostatAccessory extends OwnAccessory {
     address: string;
     readonly probeAddress: string;
     temperature = 0;
+    /** False until the probe reports a measurement; Matter then publishes null instead of 0 °C. */
+    private temperatureKnown = false;
     targetTemperature = 20;
+    /** Last gateway/user setpoint inside 5..30; OFF zones may report 0, which must not seed a mode switch. */
+    private lastValidSetpoint = 20;
     heatingCoolingState: number;
     targetHeatingCoolingState: number;
     displayUnits: number;
@@ -100,7 +104,7 @@ export class OwnThermostatAccessory extends OwnAccessory {
     }
 
     snapshot(): DeviceState {
-        return { ...super.snapshot(), temperature: this.temperature, targetTemperature: this.targetTemperature,
+        return { ...super.snapshot(), temperature: this.temperatureKnown ? this.temperature : undefined, targetTemperature: this.targetTemperature,
             mode: this.genericManual && !this.season ? undefined : this.modeFromHap(this.targetHeatingCoolingState),
             activeMode: this.activityMode() };
     }
@@ -295,7 +299,7 @@ export class OwnThermostatAccessory extends OwnAccessory {
         if (command.type === 'mode') {
             this.resetSeasonQuery();
             const mode = command.value;
-            const manual = mode === 'heat' || mode === 'cool' ? manualTemperatureCommand(this.address, this.targetTemperature, mode) : undefined;
+            const manual = mode === 'heat' || mode === 'cool' ? manualTemperatureCommand(this.address, this.lastValidSetpoint, mode) : undefined;
             const packet = manual?.command ?? temperatureModeCommand(this.address, mode as 'off' | 'auto');
             // HomeKit can submit mode and setpoint together; remember the queued intent.
             const pending = { value: mode };
@@ -348,6 +352,7 @@ export class OwnThermostatAccessory extends OwnAccessory {
 
     updateCharacteristicCurrentTemperature(value: number): void {
         this.log.info('[%s] update CurrentTemperature (%s)', this.id, value);
+        this.temperatureKnown = true;
         this.temperature = value;
         this.thermostatService.updateCharacteristic(this.Characteristic.CurrentTemperature, value);
         this.temperatureSensorService.updateCharacteristic(this.Characteristic.CurrentTemperature, value);
@@ -356,6 +361,7 @@ export class OwnThermostatAccessory extends OwnAccessory {
 
     updateCharacteristicTargetTemperature(value: number): void {
         this.log.info('[%s] update TargetTemperature (%s)', this.id, value);
+        if (Number.isFinite(value) && value >= 5 && value <= 30) this.lastValidSetpoint = value;
         this.targetTemperature = Math.min(30, Math.max(5, value));
         this.thermostatService.updateCharacteristic(this.Characteristic.TargetTemperature, this.targetTemperature);
         this.publishState();

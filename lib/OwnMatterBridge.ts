@@ -1,7 +1,7 @@
 import type { API, Logging, MatterAccessory, MatterAPI } from 'homebridge';
 import type { DeviceCommand, DeviceCommandOptions, DeviceEvent, DeviceKind, DeviceState, OwnDevice } from './OwnDevice';
 import { PLUGIN_NAME, PLATFORM_NAME, PLUGIN_VERSION } from './constants';
-import { errorMessage } from './utils';
+import { brightnessToOwnLevel, errorMessage } from './utils';
 import { normalizeSetpoint } from './OwnTemperatureProtocol';
 
 export interface MatterDeviceEntry {
@@ -402,7 +402,8 @@ export class OwnMatterBridge {
                 if (mode !== 'both') record.manualMode = mode;
                 const systemMode = state.mode === 'off' ? 0 : record.manualMode === 'cool' ? 3 : 4;
                 clusters.thermostat = {
-                    localTemperature: Math.round(clamp(finite(state.temperature, 0), -273.15, 327.67) * 100),
+                    localTemperature: state.temperature === undefined || !Number.isFinite(state.temperature) ? null
+                        : Math.round(clamp(state.temperature, -273.15, 327.67) * 100),
                     ...(state.mode !== undefined ? { systemMode } : {}),
                     controlSequenceOfOperation: mode === 'both' ? 4 : mode === 'cool' ? 0 : 2,
                     // RunningMode requires Matter AutoMode; the relay bitmap works without it.
@@ -486,6 +487,8 @@ export class OwnMatterBridge {
         record.dimmerAbort = cancellation;
         let busy = false;
         let mayTurnOn = withOnOff && !record.entry.device.snapshot().on;
+        // OWN dimmers only have 10% steps: skip ticks that would resend the same bus level.
+        const busLevel = (brightness: number) => brightness === 0 ? 0 : brightnessToOwnLevel(brightness);
         record.dimmerTimer = setInterval(async () => {
             if (busy || generation !== record.dimmerGeneration) return;
             if (!record.entry.device.snapshot().on && !mayTurnOn) {
@@ -496,7 +499,11 @@ export class OwnMatterBridge {
             busy = true;
             try {
                 record.dimmerLevel = clamp((record.dimmerLevel ?? 1) + speed / 4, 1, 254);
-                await this.command(record, { type: 'brightness', value: withOnOff && record.dimmerLevel === 1 ? 0 : Math.max(1, Math.round(record.dimmerLevel * 100 / 254)) }, { signal: cancellation.signal });
+                const value = withOnOff && record.dimmerLevel === 1 ? 0 : Math.max(1, Math.round(record.dimmerLevel * 100 / 254));
+                const current = record.entry.device.snapshot();
+                if (!current.on || busLevel(value) !== busLevel(current.brightness ?? 100)) {
+                    await this.command(record, { type: 'brightness', value }, { signal: cancellation.signal });
+                }
                 if (generation === record.dimmerGeneration && (record.dimmerLevel === 1 || record.dimmerLevel === 254)) this.stopDimming(record);
             } catch (err) {
                 if (generation === record.dimmerGeneration) {

@@ -158,7 +158,7 @@ describe('OwnPlatform.discoverDevices', () => {
         platform.onMonitor('*#4*1#1*0*0999##');
         platform.onMonitor('*#4*1#10*20*0##');
         platform.onMonitor('*#1*1#1*20*0##');
-        assert.equal(platform.activeHandlers[0].snapshot().temperature, 0);
+        assert.equal(platform.activeHandlers[0].snapshot().temperature, undefined);
         assert.equal(platform.activeHandlers[0].snapshot().activeMode, 'heat');
         platform.onMonitor('*#4*1#1*20*0##');
         assert.equal(platform.activeHandlers[0].snapshot().activeMode, 'off');

@@ -11,16 +11,23 @@
 
 import { OwnClient, OwnConnection, PKT, CMD, MODE } from './lib/OwnNet';
 import { errorMessage } from './lib/utils';
-import { runStatusScan, ScanFound } from './lib/scanHelper';
+import { runStatusScan } from './lib/scanHelper';
 import { parseScanArgs } from './lib/scanArgs';
+import { buildDraftConfig } from './lib/scanDraft';
+import { modelLabel, recommendedConcurrency } from './lib/gatewayModels';
 import type { Logging } from 'homebridge';
 
 // ─── CLI args ─────────────────────────────────────────────────────────────────
 
-const { host, port, password, maxAddr, verbose, invalidMaxAddr } = parseScanArgs(process.argv.slice(2));
+const { host, port, password, maxAddr, verbose, invalidMaxAddr, invalidPort } = parseScanArgs(process.argv.slice(2));
 
 if (!host) {
     console.error('Usage: node dist/scan.js <host> [port] [password] [--max-addr N] [--verbose]');
+    process.exit(1);
+}
+
+if (invalidPort) {
+    console.error('Port must be an integer in 1..65535');
     process.exit(1);
 }
 
@@ -86,37 +93,6 @@ function configScan(): Promise<ConfigDevice[]> {
 // Discovery requires an ACK and a matching state/dimension response. An ACK alone
 // confirms gateway acceptance, not the existence of an actuator at the address.
 
-// ─── config generation ────────────────────────────────────────────────────────
-
-interface DraftConfig {
-    lights:      Array<{ id: number; name: string }>;
-    blinds:      Array<{ id: number; name: string; time: number }>;
-    thermostats: Array<{ id: number; zone: number; name: string }>;
-    contacts:    Array<{ id: number; name: string; protocol?: 'dry-contact'; where?: string }>;
-    energies:    Array<{ id: number; name: string }>;
-}
-
-function buildConfig(found: ScanFound[]): DraftConfig {
-    const draft: DraftConfig = { lights: [], blinds: [], thermostats: [], contacts: [], energies: [] };
-
-    // Sort by WHO then address for deterministic output
-    found.sort((a, b) => a.who - b.who || parseInt(a.where, 10) - parseInt(b.where, 10));
-
-    for (const { who, where } of found) {
-        const id = parseInt(where, 10);
-        if (isNaN(id)) continue;
-        switch (who) {
-            case 1:  draft.lights.push({ id, name: `Light ${id}` }); break;
-            case 2:  draft.blinds.push({ id, name: `Blind ${id}`, time: 20 }); break;
-            case 4:  draft.thermostats.push({ id, zone: id, name: `Thermostat ${id}` }); break;
-            case 9:  draft.contacts.push({ id, name: `Contact ${id}` }); break;
-            case 18: draft.energies.push({ id, name: `Energy ${id}` }); break;
-            case 25: draft.contacts.push({ id, name: `Contact ${id}`, protocol: 'dry-contact', where }); break;
-        }
-    }
-    return draft;
-}
-
 // ─── main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -135,7 +111,9 @@ async function main() {
     // Phase 2: STATUS scan
     process.stdout.write(`Phase 2/2 — STATUS scan (addresses 1..${maxAddr}) ... `);
     const client = new OwnClient(host, String(port), password, log);
-    client.maxConcurrent = 4;
+    const model = await new Promise<string | null>(resolve => client.detectGatewayModel(resolve));
+    client.maxConcurrent = recommendedConcurrency(model);
+    if (verbose) console.error(`[info] gateway: ${modelLabel(model)}, ${client.maxConcurrent} parallel connection(s)`);
     const found = await runStatusScan(client, maxAddr);
     console.log(`${found.length} device(s) found\n`);
 
@@ -158,7 +136,7 @@ async function main() {
     }
 
     // Draft config
-    const draft = buildConfig(found);
+    const draft = buildDraftConfig(found);
     console.log('Draft config fragment (paste into your Homebridge platform config):');
     console.log();
     console.log(JSON.stringify(draft, null, 2));
