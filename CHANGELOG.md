@@ -2,6 +2,88 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+## [0.5.3] — 2026-11-20
+
+Stable release of the beta 2 runtime, validated on a Raspberry Pi with an F454 gateway and classic HomeKit.
+
+### Fixed
+- Handle the F454 preparatory STOP sequence during calibration and percentage
+  moves, preserving wall STOPs, reversals and the latest requested target.
+- Complete timed calibration with an acknowledged STOP even when actuator
+  end-of-travel feedback arrives much later than the physical motor stop.
+- Use WHO 4 DIM 20 actuator reports for heating/cooling activity and preserve
+  programme/manual modes and half-degree setpoints across delayed replies.
+- Deduplicate thermostat discovery by probe address, independently of central control addresses.
+- Isolate notification, persistence and network callback errors, and protect
+  newer device states from stale status replies and obsolete commands.
+- Cancel pending monitor reconnects when traffic recovers.
+
+### Changed
+- Extract shared protocol, configuration and HAP lifecycle logic.
+- Add explicit calibration STOP diagnostics and reduce healthy keep-alive summaries
+  to once every ten minutes, with a fresh confirmation after recovery.
+
+## [0.5.3-beta.2] — 2026-11-20
+
+### Fixed
+- Route WHO 4 DIM 20 actuator reports by zone and update heating/cooling activity
+  from known output states and season. Resolve unknown seasons with bounded reads;
+  preserve authoritative DIM 19 summaries and refresh them after output changes.
+- Correlate the F454 preparatory STOP pair with the dispatched UP/DOWN command,
+  including reordered normal/extended copies, so startup calibration and percentage
+  targets survive it. Keep genuine subsequent STOPs, hardware refusals and newer
+  targets authoritative; track command echoes separately by wire representation.
+
+### Changed
+- Log timed calibration STOP requests and their gateway acknowledgements, including
+  the resulting position confidence, to diagnose installations with delayed end-stop reports.
+- Log successful monitor keep-alives at most once every ten minutes, with a fresh
+  confirmation after a failed probe or reconnection.
+
+## [0.5.3-beta.1] — 2026-11-20
+
+### Fixed
+- Keep blind command completion and timed STOPs independent of notification/cache
+  errors; publish state after failed persistence and retain deferred cache batches.
+- Deduplicate discovered thermostat probes using their probe address, independently
+  of the configured central control WHERE, including restored placeholders.
+- Reset watchdog failures and cancel pending reconnect backoff when monitor traffic
+  resumes, avoiding an unnecessary disconnection of a recovered monitor.
+- Preserve bus-observed blind movement after a STOP NACK or another command
+  failure, with the same bounded tracking policy used for actuator refusals.
+- Isolate asynchronous command callback, write and cleanup exceptions; release
+  the connection slot and device key and complete each command only once.
+- Keep generic manual thermostat setpoint writes in WHO 4 mode M=3 across season
+  changes, and distinguish their echoes from later explicit mode selections.
+- Resolve season queries independently of temperature samples, with bounded
+  retries and cancellation on mode changes, disconnection and shutdown.
+- Revalidate command eligibility after dispatch callbacks, immediately before
+  writing, so reentrant cancellation/destruction cannot send an obsolete packet.
+- Propagate actuator refusals to pending STOP calls before their TCP ACK and keep
+  tracking movement explicitly reported by the actuator while a command is in fault.
+- Guard status queries across lights, sensors, meters, blinds and thermostats so
+  stale replies cannot overwrite newer commands or monitor events.
+- Handle WHO 4 generic manual mode (310), resolving heating/cooling from the known
+  season or a probe query, rather than leaving the thermostat in AUTO.
+- Require a valid decoded state during discovery, including WHO 25 contact/IR WHATs.
+- Process advanced shutter measurements and faults independently of stale simple
+  command echoes and the F454 phantom filter; mark time-based movement as estimated.
+- Use generic ON for dimmers rather than converting an OFF level into a 20% target.
+- Normalize WHO 4 setpoints to 0.5°C in both adapters and filter thermostat replies
+  by WHO/WHERE. Normalized Matter echoes no longer cause duplicate bus commands.
+- Reassert blind targets after HAP write completion, including intervening STOPs.
+
+### Changed
+- Extract the common HAP lifecycle and configuration types into independent modules;
+  share the status-query guard and command completion handling across devices.
+- Extract thermostat logic and its pure protocol decoder; retain the existing
+  accessory import entrypoint.
+- Use typed blind motion plans, centralized runtime timings, shared HAP correction
+  and error translation. Mark unused legacy timing exports as deprecated.
+- Group exhaustive temperature conversion assertions into one table-driven test.
+
 ## [0.5.1] — 2026-11-19
 
 ### Fixed

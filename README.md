@@ -157,6 +157,11 @@ Add a platform block to your Homebridge `config.json`:
 | `dimmer` | boolean | no | Enable brightness control: OWN levels 2–10 mean 20–100%, in 10% steps. Nonzero targets below 20% use level 2. Extended `1000#WHAT` and DIM 1 state reports are decoded too. |
 | `where` | string | no | Custom raw OWN `WHERE` address (e.g. `"68#4#01"` on a local bus). Defaults to `String(id)`. |
 
+On/off uses the gateway's generic ON/OFF commands. Turning a dimmer back on
+does not impose a new brightness level; its reported level updates HomeKit/Matter.
+An explicit brightness change still sends the corresponding absolute OWN level.
+Replies from an older status query cannot overwrite a later command or wall event.
+
 #### `blinds`
 
 | Key | Type | Required | Description |
@@ -199,16 +204,34 @@ depends on the travel times and last known position. A full opening/closing or
 calibration can establish a new reference. Only an explicit hardware report of
 unknown position (DIM 10 level 255) prevents partial-position writes until corrected.
 
+Notification and cache errors are logged without interrupting timed STOPs or
+command completion. Failed HomeKit cache batches are retained for the next
+checkpoint, STOP or shutdown.
+
 Calibration times a complete closing run from actual command dispatch, including
 slat time. A natural STOP after the full duration completes calibration; otherwise
 a safety STOP is sent after a one-second margin. A refusal or an early STOP leaves
 the timed reference unknown. A manual STOP near an endpoint does not by itself
 prove an exact 0% or 100% position.
 
+The F454 can emit a preparatory STOP before an UP/DOWN. A paired extended/normal
+STOP is correlated with the dispatched command when it starts before its ACK or
+movement feedback, within one second of dispatch. This pair does not cancel the
+target or prove an endpoint. Subsequent STOPs and DIM 10 feedback still apply;
+calibration still waits for the full course or an explicit measured endpoint.
+
 Advanced actuators' DIM 10 reports correct the estimate and supply measured positions.
+They are processed independently of old simple command echoes. Once movement is
+tracked by time alone, a previously measured position is labelled estimated.
 Level 255 remains unknown, and disabled actuator states prevent new movements.
 A "command not executed" report fails that movement but allows a later user request;
 it does not permanently disable the shutter in the plugin.
+This also applies to STOP: a hardware refusal received before the gateway ACK is
+returned as an error. If the report still indicates movement, tracking continues
+with a fault indication instead of inventing a physical STOP.
+The same rule applies when a STOP receives NACK after a newer wall movement:
+bus-observed motion remains tracked within its travel deadline. An ACK-only
+estimate is kept distinct from confirmed movement.
 A timed calibration never overrides an explicit unknown hardware report. Commands
 continue to use basic UP/DOWN/STOP for compatibility. The slat options describe a
 combined virtual travel range; independent tilt control is not exposed.
@@ -216,8 +239,15 @@ combined virtual travel range; independent tilt control is not exposed.
 For HomeKit/Siri troubleshooting, look for `Blind target requested` in the
 Homebridge log. It records the requested target and the plugin's current state.
 `Blind position failed` includes the reason a command was refused or failed.
+`Calibration travel time elapsed — requesting STOP` marks the timed stop request;
+`Calibration STOP acknowledged` confirms the gateway ACK and reports the saved
+position confidence. The timer does not depend on a natural end-of-travel event.
 
 #### `thermostats`
+
+Automatic discovery matches the numeric probe `id` to avoid duplicates. The
+central control `where` remains separate: for example, probe `1` and control
+address `#1` belong to the same configured thermostat.
 
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
@@ -229,12 +259,30 @@ Homebridge log. It records the requested target and the plugin's current state.
 
 Supports HEAT, COOL, OFF and AUTO modes. The target temperature characteristic is exposed to HomeKit in the range 5°C..30°C; values reported by the gateway outside this range (e.g. `0` when a zone is OFF) are clamped to avoid HAP warnings. A linked `TemperatureSensor` service is added so the Home app can graph temperature history.
 
+Manual setpoints are rounded to the nearest 0.5°C before transmission, including
+Matter writes and relative adjustments. HomeKit and Matter show the accepted,
+rounded setpoint; incoming measurements keep their 0.1°C precision.
+
 Mode and manual-setpoint changes reported by the central unit take precedence over
 older remote commands. Obsolete writes are cancelled before transmission, including
 during TCP connection setup, and a late ACK cannot restore an older mode or setpoint.
 OFF uses generic command 303 for both heating and cooling. Zone addresses `#N` use
 311 for AUTO; central-unit addresses use 3100 to resume the stored programme.
 Activity comes from valve/fan-coil reports, not merely the heating/cooling season.
+Individual DIM 20 reports (`Z#N`, output 1..9) are matched to the configured `zone`.
+The plugin combines known output states and the reported season to show current
+heating/cooling activity; one output turning OFF cannot clear another known ON.
+If the season is missing, it is queried before choosing HEAT/COOL. Whole-zone DIM 19
+reports remain authoritative when available and are refreshed after output changes.
+Generic manual mode (310) leaves the programme immediately. The plugin uses the
+known season, or queries the probe to resolve heating/cooling. Until that reply,
+the HAP target-mode read is temporarily unavailable and Matter retains its last
+system-mode value while switching the programme control off.
+Setpoint changes in generic manual mode keep `M=3`, so a new season report cannot
+be undone by an older setpoint ACK. Explicit HEAT/COOL selections use `M=1/2`.
+Season lookup is independent of temperature samples and tries at most three
+times, with a one-second delay between unsuccessful attempts. A new relevant
+control action or reconnection can start a fresh lookup; shutdown cancels it.
 
 #### `scenarios`
 

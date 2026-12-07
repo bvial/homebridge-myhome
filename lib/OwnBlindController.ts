@@ -4,6 +4,10 @@ import { OwnClient, PKT } from './OwnNet';
 import { BlindPositionEstimator, type BlindDirection, type BlindTiming } from './BlindPositionEstimator';
 import { errorMessage } from './utils';
 import { OwnProtcol } from './OwnProtcol';
+import { BLIND_TIMING } from './blindConstants';
+import { OwnStatusGuard, type OwnPacketSource } from './OwnStatusGuard';
+import { OwnCommandError as BlindError, commandFailureCode } from './OwnCommandError';
+export { OwnCommandError as BlindError } from './OwnCommandError';
 
 export type PositionConfidence = 'unknown' | 'estimated' | 'calibrated' | 'measured';
 export type BlindPhase = 'idle' | 'starting' | 'moving' | 'stopping' | 'reversing' | 'calibrating' | 'fault';
@@ -36,32 +40,34 @@ export interface BlindState {
     blindPhase: BlindPhase;
     calibrating: boolean;
 }
-export class BlindError extends Error {
-    constructor(readonly code: 'offline' | 'busy' | 'cancelled' | 'timeout' | 'communication' | 'invalid', message: string) {
-        super(message);
-    }
-}
+type MotionPlan = { kind: 'target'; target: number }
+    | { kind: 'reference'; target: 0 | 100; reason: 'calibration' | 'unknown-position' }
+    | { kind: 'identify'; target: 100 };
+
+const isCalibration = (plan?: MotionPlan) => plan?.kind === 'reference' && plan.reason === 'calibration';
+
 interface Operation {
     id: number;
-    target: number;
-    calibration: boolean;
-    reference: boolean;
-    jog: boolean;
+    plan: MotionPlan;
     acknowledged?: boolean;
     reached?: boolean;
     deadline?: number;
     resolve(): void;
     reject(error: Error): void;
 }
+type EchoForm = 'standard' | 'extended' | 'dimension';
 interface Transmission {
     direction: BlindDirection;
     sentAt?: number;
     sequence: number;
     manualRevision: number;
-    echoed: boolean;
+    echoes: Set<EchoForm>;
+    preparatoryStops?: Set<EchoForm>;
     completed: boolean;
     expires: number;
     promise: Promise<void>;
+    failure?: BlindError;
+    reject(error: BlindError): void;
 }
 
 /** One motor state machine for both adapters. No HAP services or characteristics. */
@@ -77,10 +83,12 @@ export class OwnBlindController {
     private initialized = false;
     private confidence: PositionConfidence;
     private uncertainMotion = false;
+    /** Whether the current movement was observed on the bus rather than inferred from an ACK. */
+    private motionObserved = false;
     private phase: BlindPhase = 'idle';
     private target: number;
     private generation = 0;
-    private busRevision = 0;
+    private readonly statusGuard = new OwnStatusGuard();
     private sentSequence = 0;
     private manualRevision = 0;
     private operation?: Operation;
@@ -109,7 +117,7 @@ export class OwnBlindController {
         this.where = config.where ?? String(config.id);
         if (!OwnProtcol.isWhere(this.where)) throw new Error('Blind where must be an OpenWebNet address');
         const positive = (value: unknown, name: string): number => {
-            if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 3600) {
+            if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > BLIND_TIMING.maxTravelSeconds) {
                 throw new Error(`Blind ${config.id}: ${name} must be a positive number of seconds (maximum 3600)`);
             }
             return value;
@@ -120,21 +128,21 @@ export class OwnBlindController {
             timeSlat: config.timeSlat ?? 0,
             slatPercent: config.slatPercent ?? 0,
         };
-        if (!Number.isFinite(timing.timeSlat) || timing.timeSlat < 0 || timing.timeSlat > 3600
+        if (!Number.isFinite(timing.timeSlat) || timing.timeSlat < 0 || timing.timeSlat > BLIND_TIMING.maxTravelSeconds
             || !Number.isFinite(timing.slatPercent) || timing.slatPercent < 0 || timing.slatPercent >= 100
             || (timing.timeSlat > 0) !== (timing.slatPercent > 0)) {
             throw new Error(`Blind ${config.id}: timeSlat and slatPercent must both be zero or both positive; slatPercent must be below 100`);
         }
         this.policy = config.calibration ?? (config.calibrateOnStart === false ? 'manual' : 'always');
         if (!['always', 'whenUnknown', 'manual'].includes(this.policy)) throw new Error('Invalid blind calibration policy');
-        this.graceMs = config.postStopGraceMs ?? 150;
-        if (!Number.isFinite(this.graceMs) || this.graceMs < 0 || this.graceMs > 1000) throw new Error('postStopGraceMs must be in 0..1000');
+        this.graceMs = config.postStopGraceMs ?? BLIND_TIMING.postStopGrace;
+        if (!Number.isFinite(this.graceMs) || this.graceMs < 0 || this.graceMs > BLIND_TIMING.maxPostStopGrace) throw new Error('postStopGraceMs must be in 0..1000');
         const cache = context.blindState as Partial<BlindCache> | undefined;
         const valid = (p: unknown): p is number => typeof p === 'number' && Number.isFinite(p) && p >= 0 && p <= 100;
         const position = valid(cache?.position) ? cache.position : valid(context.blindPosition) ? context.blindPosition : 0;
         this.confidence = valid(cache?.position) && ['unknown', 'estimated', 'calibrated', 'measured'].includes(cache?.confidence ?? '')
             ? cache.confidence! : valid(context.blindPosition) ? 'estimated' : 'unknown';
-        if (cache?.wasMoving || (typeof cache?.updatedAt === 'number' && this.wallNow() - cache.updatedAt > 86_400_000)) this.confidence = 'unknown';
+        if (cache?.wasMoving || (typeof cache?.updatedAt === 'number' && this.wallNow() - cache.updatedAt > BLIND_TIMING.cacheMaxAge)) this.confidence = 'unknown';
         this.estimator = new BlindPositionEstimator(timing, position);
         this.target = position;
         this.key = `2:${config.id}`;
@@ -145,7 +153,7 @@ export class OwnBlindController {
             position: this.estimator.position(this.now()), targetPosition: this.target,
             moving: this.estimator.direction, online: this.online && !this.disposed,
             positionConfidence: this.confidence, blindPhase: this.phase,
-            calibrating: !!this.operation?.calibration,
+            calibrating: isCalibration(this.operation?.plan),
         };
     }
 
@@ -159,20 +167,25 @@ export class OwnBlindController {
         const state = this.snapshot();
         const bucket = Math.floor(state.position / 10);
         if (bucket !== this.lastBucket) { this.lastBucket = bucket; persist ??= 'later'; }
-        this.changed(state, persist);
+        // Presentation/cache failures must not interrupt command settlement or
+        // the timer that sends STOP at the requested position.
+        try { this.changed(state, persist); } catch (err) {
+            this.log.warn('[%s] Blind notification failed: %s', this.config.id, errorMessage(err));
+        }
     }
 
     setOnline(online: boolean): void {
         if (this.disposed || this.online === online) return;
         this.online = online;
+        this.statusGuard.invalidate();
         if (!online) {
             const needsStop = this.estimator.direction !== 'stopped' || this.transmissions.some(t => !t.completed);
             this.uncertainMotion = needsStop;
             this.confidence = 'unknown';
-            this.busRevision++;
             this.manualRevision++;
             this.cancel(new BlindError('offline', 'Gateway disconnected'));
             this.estimator.stop(this.now());
+            this.motionObserved = false;
             this.phase = 'fault';
             // A monitor failure can leave the command channel usable. Keep one
             // best-effort STOP, never replay an old movement on reconnect.
@@ -191,16 +204,13 @@ export class OwnBlindController {
             }
         }
         if (this.operation || this.queryPending || this.transmissions.some(t => !t.completed)) return;
-        const revision = this.busRevision;
         const generation = this.generation;
         this.queryPending = true;
         const queued = this.client.sendCommand({
             command: `*#2*${this.where}##`, serialKey: `${this.key}:status`, priority: 'background',
-            expiresAt: Date.now() + 5000,
+            expiresAt: Date.now() + BLIND_TIMING.commandMaxAge,
             shouldSend: () => !this.disposed && this.online && !this.operation && generation === this.generation,
-            packet: packet => {
-                if (revision === this.busRevision && generation === this.generation && !this.operation) this.onData(packet, 'status');
-            },
+            packet: this.statusGuard.capture(packet => this.onData(packet, 'status')),
             done: () => { this.queryPending = false; },
         });
         if (!queued) this.queryPending = false;
@@ -215,69 +225,68 @@ export class OwnBlindController {
         }
         if (this.confidence !== 'unknown' && Math.abs(target - this.estimator.position(this.now())) < 0.01
             && (this.estimator.direction !== 'stopped' || this.transmissions.some(t => !t.completed))) return this.stop();
-        return this.begin(target, false);
+        return this.begin(this.confidence === 'unknown' && (target === 0 || target === 100)
+            ? { kind: 'reference', target, reason: 'unknown-position' } : { kind: 'target', target });
     }
 
-    calibrate(): Promise<void> { return this.begin(0, true); }
-    identify(): Promise<void> { return this.begin(100, false, true); }
+    calibrate(): Promise<void> { return this.begin({ kind: 'reference', target: 0, reason: 'calibration' }); }
+    identify(): Promise<void> { return this.begin({ kind: 'identify', target: 100 }); }
 
-    private begin(target: number, calibration: boolean, jog = false): Promise<void> {
+    private begin(plan: MotionPlan): Promise<void> {
         if (!this.online || this.disposed) return Promise.reject(new BlindError('offline', 'Gateway is offline'));
         if (this.actuatorDisabled) return Promise.reject(new BlindError('invalid', 'The actuator reports a disabled state (WHO 2 shutterInfo 12/13)'));
         this.cancel(new BlindError('cancelled', 'Replaced by a newer blind command'));
-        if (calibration) this.confidence = 'unknown';
-        this.target = target;
+        if (isCalibration(plan)) this.confidence = 'unknown';
+        this.target = plan.target;
         let resolve!: () => void;
         let reject!: (error: Error) => void;
         const result = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
-        const op: Operation = { id: this.generation, target, calibration,
-            // Legacy timed actuators remain controllable from their last estimate
-            // even after cache expiry, reconnect or an interrupted calibration.
-            // Only an endpoint request may run a complete reference course.
-            reference: !jog && (calibration || (this.confidence === 'unknown' && (target === 0 || target === 100))), jog, resolve, reject };
+        const op: Operation = { id: this.generation, plan, resolve, reject };
         this.operation = op;
-        this.phase = calibration ? 'calibrating' : 'starting';
+        this.phase = isCalibration(plan) ? 'calibrating' : 'starting';
         this.notify();
         void this.drive(op).catch(err => this.fail(op, err));
         return result;
     }
 
     private async drive(op: Operation): Promise<void> {
+        const { plan } = op;
+        const timedTarget = plan.kind === 'target';
         const position = this.estimator.position(this.now());
-        let direction: Exclude<BlindDirection, 'stopped'> = op.target > position || op.target === 100 ? 'opening' : 'closing';
+        let direction: Exclude<BlindDirection, 'stopped'> = plan.target > position || plan.target === 100 ? 'opening' : 'closing';
         const pending = this.transmissions.filter(t => !t.completed).slice(-1)[0];
-        if (!op.reference && !op.jog && Math.abs(op.target - position) < 0.01 && !pending && this.estimator.direction === 'stopped') {
+        if (timedTarget && Math.abs(plan.target - position) < 0.01 && !pending && this.estimator.direction === 'stopped') {
             this.operation = undefined; this.phase = 'idle'; op.resolve(); this.notify('now'); return;
         }
         if (pending || this.estimator.direction !== 'stopped') {
-            if (!op.reference && !op.jog && pending?.direction === direction) {
+            if (timedTarget && pending?.direction === direction) {
                 try { await pending.promise; } catch { /* The current intent can retry after a cancelled handshake. */ }
-            } else if (op.reference || op.jog || pending || this.estimator.direction !== direction) {
+            } else if (!timedTarget || pending || this.estimator.direction !== direction) {
                 this.phase = 'reversing';
                 await this.send('stopped', op.id);
             }
         }
         if (this.operation !== op || !this.online) return;
         // The first ACK may have been delayed while the motor passed the new target.
-        if (!op.reference && !op.jog) {
+        if (timedTarget) {
             const current = this.estimator.position(this.now());
-            if (Math.abs(op.target - current) < 0.01) {
+            if (Math.abs(plan.target - current) < 0.01) {
                 await this.finish(op);
                 op.resolve();
                 return;
             }
-            direction = op.target > current ? 'opening' : 'closing';
+            direction = plan.target > current ? 'opening' : 'closing';
             if (this.estimator.direction !== 'stopped' && this.estimator.direction !== direction) {
                 this.phase = 'reversing';
                 await this.send('stopped', op.id);
                 if (this.operation !== op) return;
-                direction = op.target > this.estimator.position(this.now()) ? 'opening' : 'closing';
+                direction = plan.target > this.estimator.position(this.now()) ? 'opening' : 'closing';
             }
         }
-        if (this.estimator.direction !== direction || op.reference || op.jog) {
+        if (this.estimator.direction !== direction || !timedTarget) {
             await this.send(direction, op.id, startedAt => {
-                if (op.reference) op.deadline = startedAt + this.estimator.fullTravel(direction) + 1000;
-                else if (op.jog) op.deadline = startedAt + 1000;
+                if (plan.kind === 'reference') op.deadline = startedAt + this.estimator.fullTravel(direction) + BLIND_TIMING.travelMargin;
+                else if (plan.kind === 'identify') op.deadline = startedAt + BLIND_TIMING.identifyDuration;
             });
         }
         if (this.operation !== op) return;
@@ -291,7 +300,7 @@ export class OwnBlindController {
             this.schedule();
             return;
         }
-        this.phase = op.calibration ? 'calibrating' : 'moving';
+        this.phase = isCalibration(plan) ? 'calibrating' : 'moving';
         op.resolve(); // Acknowledgement, not a claim that the target was reached.
         this.notify('now');
         this.schedule();
@@ -318,6 +327,7 @@ export class OwnBlindController {
 
     private cancel(error: Error): void {
         this.generation++;
+        this.statusGuard.invalidate();
         this.operation?.reject(error);
         this.operation = undefined;
         clearTimeout(this.timer);
@@ -330,8 +340,14 @@ export class OwnBlindController {
         let resolve!: () => void;
         let reject!: (error: Error) => void;
         const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
-        const transmission: Transmission = { direction, sequence: 0, manualRevision: this.manualRevision, echoed: false,
-            completed: false, expires: Infinity, promise };
+        const transmission: Transmission = { direction, sequence: 0, manualRevision: this.manualRevision, echoes: new Set(),
+            completed: false, expires: Infinity, promise,
+            reject: error => {
+                if (transmission.failure) return;
+                transmission.failure = error;
+                reject(error);
+            },
+        };
         this.transmissions = this.transmissions.filter(t => t.expires >= this.now());
         this.transmissions.push(transmission);
         const queuedAt = this.now();
@@ -339,9 +355,10 @@ export class OwnBlindController {
         const queued = this.client.sendCommand({
             command: `*2*${code}*${this.where}##`, serialKey: this.key,
             priority: direction === 'stopped' ? 'stop' : undefined,
-            expiresAt: direction === 'stopped' ? undefined : Date.now() + 5000,
+            expiresAt: direction === 'stopped' ? undefined : Date.now() + BLIND_TIMING.commandMaxAge,
             shouldSend: () => !this.disposed && generation === this.generation && (this.online || direction === 'stopped'),
             started: () => {
+                this.statusGuard.invalidate();
                 transmission.sentAt = this.now();
                 transmission.sequence = ++this.sentSequence;
                 transmission.manualRevision = this.manualRevision;
@@ -351,15 +368,18 @@ export class OwnBlindController {
             },
             done: (packet, _index, failure) => {
                 transmission.completed = true;
-                transmission.expires = this.now() + 1000;
+                transmission.expires = this.now() + BLIND_TIMING.echoWindow;
+                // A hardware refusal can settle any command (including STOP)
+                // before its TCP ACK. The ACK must only release the network slot.
+                if (transmission.failure) return;
                 if (packet !== PKT.ACK) {
-                    transmission.echoed = true;
-                    reject(new BlindError(failure === 'cancelled' ? 'cancelled' : failure === 'timeout' || failure === 'expired' ? 'timeout' : 'communication',
+                    transmission.reject(new BlindError(commandFailureCode(failure),
                         `Blind command ${code} failed: ${failure ?? 'gateway rejection or disconnection'}`));
                     return;
                 }
-                if (!this.disposed && transmission.manualRevision === this.manualRevision && !transmission.echoed) {
-                    this.observe(direction, transmission.sentAt ?? this.now());
+                this.statusGuard.invalidate();
+                if (!this.disposed && transmission.manualRevision === this.manualRevision && transmission.echoes.size === 0) {
+                    this.observe(direction, transmission.sentAt ?? this.now(), 'ack');
                 }
                 this.log.debug('[%s] Blind command %s: queue=%dms, ACK=%dms', this.config.id, code,
                     (transmission.sentAt ?? queuedAt) - queuedAt, this.now() - (transmission.sentAt ?? queuedAt));
@@ -368,26 +388,48 @@ export class OwnBlindController {
         });
         if (!queued) {
             transmission.completed = true; transmission.expires = this.now();
-            reject(new BlindError('busy', 'Blind command queue is full'));
+            transmission.reject(new BlindError('busy', 'Blind command queue is full'));
         }
         return promise;
     }
 
-    onData(packet: string, source: 'monitor' | 'status' = 'monitor'): void {
+    onData(packet: string, source: OwnPacketSource = 'monitor'): void {
         if (this.disposed || !this.online) return;
         const report = OwnProtcol.decodeBlindReport(packet);
         if (!report || report.where !== this.where) return;
         const direction = report.direction;
+        const measured = report.position !== undefined;
+        const form: EchoForm = measured ? 'dimension' : packet.startsWith('*2*1000#') ? 'extended' : 'standard';
         const actuatorFault = report.disabled || report.rejected;
         const now = this.now();
         this.transmissions = this.transmissions.filter(t => t.expires >= now);
-        const echo = source === 'monitor' ? this.transmissions.find(t => t.sentAt !== undefined && !t.echoed && t.direction === direction) : undefined;
-        if (!echo && source === 'monitor' && direction !== 'stopped' && direction === this.lastDirection && now < this.graceUntil) {
+        // Detailed reports carry measurements/faults, not just command echoes.
+        // They may confirm the current transmission, but must never be discarded
+        // by correlation with an older transmission or the F454 phantom filter.
+        const echo = source === 'monitor' ? this.transmissions.find(t => t.sentAt !== undefined && !t.failure && !t.echoes.has(form) && t.direction === direction
+            && (!measured || (t.sequence === this.sentSequence && t.manualRevision === this.manualRevision))) : undefined;
+        // The F454 can emit extended STOP + normal STOP before an UP/DOWN.
+        // Correlate only a pair begun before ACK/motion on the latest transmission.
+        // Its normal copy can arrive after the movement echo (as in the capture).
+        // Never infer an endpoint, ignore DIM 10, or suppress repeated STOPs.
+        if (!echo && !measured && direction === 'stopped' && source === 'monitor' && this.operation) {
+            const starting = this.transmissions.find(t => t.sequence === this.sentSequence
+                && t.direction !== 'stopped' && !t.failure && t.manualRevision === this.manualRevision
+                && t.sentAt !== undefined && now - t.sentAt <= BLIND_TIMING.echoWindow);
+            if (starting && (starting.preparatoryStops ? !starting.preparatoryStops.has(form)
+                : form === 'extended' && !starting.completed && starting.echoes.size === 0 && this.estimator.direction === 'stopped')) {
+                (starting.preparatoryStops ??= new Set()).add(form);
+                this.statusGuard.invalidate();
+                this.log.debug('[%s] Correlated preparatory STOP (%s) before blind movement', this.config.id, form);
+                return;
+            }
+        }
+        if (!measured && !echo && source === 'monitor' && direction !== 'stopped' && direction === this.lastDirection && now < this.graceUntil) {
             this.graceUntil = 0;
             return;
         }
         if (echo) {
-            echo.echoed = true;
+            echo.echoes.add(form);
             // Command and monitor sockets can deliver events in different orders.
             // An old echo must not undo a later transmission or a wall action,
             // nor invalidate the ACK fallback of the current command.
@@ -396,7 +438,7 @@ export class OwnBlindController {
             || direction !== this.estimator.direction || actuatorFault) {
             this.manualRevision++;
         }
-        this.busRevision++;
+        if (source === 'monitor') this.statusGuard.invalidate();
         if (report.position !== undefined) {
             this.reportedPosition = report.position;
             // A refusal describes one command. Only the explicit disabled states
@@ -404,13 +446,13 @@ export class OwnBlindController {
             this.actuatorDisabled = !!report.disabled;
         }
         const op = this.operation;
-        const measuredTarget = typeof report.position === 'number' && op && report.position === op.target;
-        const fullRun = report.position === undefined && this.reportedPosition === undefined && op?.reference && op.acknowledged && op.deadline !== undefined
-            && now >= op.deadline - 1000 && this.estimator.direction !== 'stopped';
+        const measuredTarget = typeof report.position === 'number' && op && report.position === op.plan.target;
+        const fullRun = !measured && this.reportedPosition === undefined && op?.plan.kind === 'reference' && op.acknowledged && op.deadline !== undefined
+            && now >= op.deadline - BLIND_TIMING.travelMargin && this.estimator.direction !== 'stopped';
         if (direction === 'stopped' && op && !actuatorFault && (measuredTarget || fullRun)) {
             // WHO 2 §3.0.1 sends STOP at the natural end-stop. The one-second
             // safety margin must not turn a completed full run into a failed calibration.
-            this.estimator.reference(op.target, now);
+            this.estimator.reference(op.plan.target, now);
             this.confidence = measuredTarget ? 'measured' : 'calibrated';
             if (op.acknowledged) {
                 this.operation = undefined;
@@ -418,12 +460,12 @@ export class OwnBlindController {
             } else {
                 op.reached = true;
             }
-            this.observe('stopped', now);
+            this.observe('stopped', now, 'bus');
             return;
         }
         if (source === 'monitor' && !echo && !actuatorFault && (this.operation || this.transmissions.some(t => !t.completed))
             && (direction === 'stopped' || direction !== this.estimator.direction)) {
-            if (this.operation?.calibration) this.confidence = 'unknown';
+            if (isCalibration(this.operation?.plan)) this.confidence = 'unknown';
             this.cancel(new BlindError('cancelled', 'Wall control overrides the automatic movement'));
             this.phase = 'idle';
         }
@@ -436,16 +478,23 @@ export class OwnBlindController {
                 this.confidence = direction === 'stopped' ? 'measured' : 'estimated';
             }
         }
-        this.observe(direction, now);
+        this.observe(direction, now, 'bus');
         if (this.actuatorDisabled || report.rejected) {
             this.log.warn('[%s] Blind actuator %s: %s', this.config.id,
                 this.actuatorDisabled ? 'disabled' : 'did not execute the command', packet);
-            this.cancel(new BlindError('communication', 'Actuator command rejected or disabled'));
+            const error = new BlindError('communication', 'Actuator command rejected or disabled');
+            const pending = this.transmissions.find(t => !t.completed && t.sentAt !== undefined && t.sequence === this.sentSequence);
+            pending?.reject(error);
+            this.cancel(error);
+            // shutterInfo describes the command result; shutterStatus still
+            // describes the actual motor, which can continue its previous run.
             this.markFault();
         }
     }
 
-    private observe(direction: BlindDirection, at: number): void {
+    private observe(direction: BlindDirection, at: number, source: 'bus' | 'ack'): void {
+        if (source === 'bus') this.motionObserved = direction !== 'stopped';
+        else if (direction !== this.estimator.direction) this.motionObserved = false;
         if (direction === 'stopped') {
             this.estimator.stop(at);
             this.uncertainMotion = false;
@@ -454,8 +503,8 @@ export class OwnBlindController {
         } else {
             if (this.estimator.direction !== direction) {
                 this.estimator.start(direction, at);
-                this.manualDeadline = at + this.estimator.fullTravel(direction) + 1000;
-                if (this.confidence === 'calibrated') this.confidence = 'estimated';
+                this.manualDeadline = at + this.estimator.fullTravel(direction) + BLIND_TIMING.travelMargin;
+                if (this.confidence === 'calibrated' || this.confidence === 'measured') this.confidence = 'estimated';
             }
             this.lastDirection = direction;
             if (!this.operation) { this.target = direction === 'opening' ? 100 : 0; this.phase = 'moving'; }
@@ -472,41 +521,45 @@ export class OwnBlindController {
         if (op?.reached && !op.acknowledged) return;
         const deadline = this.phase === 'stopping' ? undefined : op?.deadline ?? (op ? undefined : this.manualDeadline);
         const remaining = deadline !== undefined ? deadline - this.now()
-            : op && this.phase === 'moving' ? this.estimator.remaining(op.target, this.now()) : Infinity;
+            : op && this.phase === 'moving' ? this.estimator.remaining(op.plan.target, this.now()) : Infinity;
         if (this.estimator.direction === 'stopped' && remaining === Infinity) return;
         this.timer = setTimeout(() => {
             this.timer = undefined;
             if (this.operation === op && op && (this.phase === 'moving' || this.phase === 'calibrating')) {
-                const reached = op.deadline !== undefined ? this.now() >= op.deadline : this.estimator.remaining(op.target, this.now()) <= 0.01;
+                const reached = op.deadline !== undefined ? this.now() >= op.deadline : this.estimator.remaining(op.plan.target, this.now()) <= 0.01;
                 if (reached) {
                     this.phase = 'stopping';
+                    if (isCalibration(op.plan)) this.log.info('[%s] Calibration travel time elapsed — requesting STOP', this.config.id);
                     void this.finish(op).catch(err => this.fail(op, err));
                 }
             } else if (!op && this.manualDeadline !== undefined && this.now() >= this.manualDeadline && this.phase !== 'stopping') {
                 this.estimator.stop(this.now());
+                this.motionObserved = false;
                 this.target = this.estimator.position(this.now());
-                this.phase = 'idle';
+                if (this.phase !== 'fault') this.phase = 'idle';
                 this.manualDeadline = undefined;
                 this.notify('now');
                 return;
             }
             this.notify();
             this.schedule();
-        }, Math.max(10, Math.min(250, remaining)));
+        }, Math.max(BLIND_TIMING.minTick, Math.min(BLIND_TIMING.tick, remaining)));
     }
 
     private async finish(op: Operation): Promise<void> {
         await this.send('stopped', op.id);
         if (this.operation !== op) return;
-        if (op.reference) {
+        if (op.plan.kind === 'reference') {
             if (this.reportedPosition === undefined) {
-                this.estimator.reference(op.target, this.now());
+                this.estimator.reference(op.plan.target, this.now());
                 this.confidence = 'calibrated';
             } else {
                 // A timer cannot override a hardware report of unknown position.
-                this.confidence = this.reportedPosition === op.target ? 'measured' : 'unknown';
+                this.confidence = this.reportedPosition === op.plan.target ? 'measured' : 'unknown';
             }
         }
+        if (isCalibration(op.plan)) this.log.info('[%s] Calibration STOP acknowledged: position=%s%%, confidence=%s',
+            this.config.id, Math.round(this.estimator.position(this.now())), this.confidence);
         this.operation = undefined;
         this.phase = 'idle';
         this.target = this.estimator.position(this.now());
@@ -523,14 +576,21 @@ export class OwnBlindController {
     }
 
     private markFault(): void {
+        // A rejected command does not supersede a bus observation. Apply the
+        // same policy to NACK/timeouts and explicit actuator refusals.
+        const preserveMotion = this.online && !this.disposed && this.motionObserved && this.estimator.direction !== 'stopped';
         this.uncertainMotion ||= this.estimator.direction !== 'stopped';
-        this.estimator.stop(this.now());
+        if (!preserveMotion) {
+            this.estimator.stop(this.now());
+            this.motionObserved = false;
+        }
         this.confidence = 'unknown';
         this.target = this.estimator.position(this.now());
         this.phase = 'fault';
         clearTimeout(this.timer);
         this.timer = undefined;
         this.notify('now');
+        if (preserveMotion) this.schedule();
     }
 
     destroy(): void {
@@ -539,6 +599,7 @@ export class OwnBlindController {
         if (this.uncertainMotion) this.confidence = 'unknown';
         this.cancel(new BlindError('offline', 'Blind controller stopped'));
         this.estimator.stop(this.now());
+        this.motionObserved = false;
         this.notify('now');
         this.disposed = true;
     }

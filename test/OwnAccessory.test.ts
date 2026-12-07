@@ -376,10 +376,12 @@ describe('OwnThermostatAccessory', () => {
         assert.equal(handler.heatingCoolingState, HEATING_COOLING_CURRENT.OFF);
     });
 
-    it('onData DIM 20 actuator status logs without sending a command', () => {
+    it('onData DIM 20 updates activity without a command when the season is known', () => {
+        handler.onData('*4*1*1##');
         platform.sendCommandSpy.calls.length = 0;
         handler.onData('*#4*1#1*20*1##');
         assert.equal(platform.sendCommandSpy.calls.length, 0);
+        assert.equal(handler.heatingCoolingState, HEATING_COOLING_CURRENT.HEAT);
     });
 
     it('onData operation mode matches zone >= 10', () => {

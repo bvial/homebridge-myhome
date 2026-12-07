@@ -50,12 +50,10 @@ describe('encodeTemperature', () => {
 });
 
 describe('temperature round-trip', () => {
-    for (let t = -50; t <= 50; t += 0.1) {
-        const rounded = Math.round(t * 10) / 10;
-        ((temp: number) => {
-            it(`round-trips ${temp}`, () => {
-                assert.equal(OwnProtcol.decodeTemperature(OwnProtcol.encodeTemperature(temp)), temp);
-            });
-        })(rounded);
-    }
+    it('round-trips every tenth of a degree from -50°C to 50°C', () => {
+        for (let tenth = -500; tenth <= 500; tenth++) {
+            const temperature = tenth / 10;
+            assert.equal(OwnProtcol.decodeTemperature(OwnProtcol.encodeTemperature(temperature)), temperature, `${temperature}°C`);
+        }
+    });
 });

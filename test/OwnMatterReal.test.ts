@@ -8,8 +8,9 @@ import type { API, Logging, MatterAccessory, PlatformAccessory } from 'homebridg
 import type { InternalMatterAccessory } from 'homebridge/dist/matter/types';
 import { OwnMatterBridge, type MatterDeviceEntry } from '../lib/OwnMatterBridge';
 import type { DeviceCommand, DeviceEvent, DeviceKind, DeviceState, OwnDevice } from '../lib/OwnDevice';
-import { OwnBlindAccessory, type OwnPlatformLike } from '../lib/OwnAccessory';
+import { OwnBlindAccessory, OwnThermostatAccessory, type OwnPlatformLike } from '../lib/OwnAccessory';
 import { makeMockAccessory, makeMockPlatform } from './helpers';
+import { PKT, type CommandParams } from '../lib/OwnNet';
 
 // Preserve native import(): TypeScript otherwise rewrites it to require(), but
 // Homebridge's Matter API is ESM and uses top-level await. No bridge is started
@@ -147,6 +148,104 @@ async function fixture(t: TestContext) {
 }
 
 describe('OwnMatterBridge with real Homebridge Matter endpoints', { timeout: 30000 }, () => {
+    it('projects actuator activity and season changes to real Matter thermostat running flags', async t => {
+        const f = await fixture(t);
+        const platform = makeMockPlatform();
+        const accessory = makeMockAccessory(); accessory.addService('AccessoryInformation');
+        const config = { id: 1, zone: 1, where: '#1', matterMode: 'both' as const };
+        const device = new OwnThermostatAccessory(platform as unknown as OwnPlatformLike, accessory as unknown as PlatformAccessory, config);
+        t.after(() => device.destroy());
+        device.setOnline(true);
+        device.onData('*4*111*#1##');
+        device.onData('*#4*1#1*20*1##');
+        const entry = { ...f.entry('thermostat', config), device, context: accessory.context };
+        await f.bridge.sync([entry]); await f.settle();
+        const running = () => f.state(entry, 'thermostat').thermostatRunningState as { heat: boolean; cool: boolean };
+        assert.equal(running().heat, true);
+        assert.equal(running().cool, false);
+        device.onData('*#4*1#2*20*9##'); device.onData('*#4*1#1*20*0##');
+        await f.settle();
+        assert.equal(running().heat, true);
+        device.onData('*4*0*1##'); await f.settle();
+        assert.equal(running().heat, false);
+        assert.equal(running().cool, true);
+        assert.equal(f.state(entry, 'onOff', 'programme').onOff, true);
+        device.onData('*#4*1#2*20*0##'); await f.settle();
+        assert.equal(running().heat, false);
+        assert.equal(running().cool, false);
+        assert.equal(platform.sendCommandSpy.calls.length, 0);
+    });
+
+    it('registers an active thermostat with unknown season and updates Matter after its lookup', async t => {
+        const f = await fixture(t);
+        const platform = makeMockPlatform();
+        const accessory = makeMockAccessory(); accessory.addService('AccessoryInformation');
+        const config = { id: 1, zone: 1, where: '#1', matterMode: 'both' as const };
+        const device = new OwnThermostatAccessory(platform as unknown as OwnPlatformLike, accessory as unknown as PlatformAccessory, config);
+        t.after(() => device.destroy());
+        device.setOnline(true);
+        device.onData('*#4*1#1*20*1##');
+        assert.equal(device.snapshot().activeMode, undefined);
+        const entry = { ...f.entry('thermostat', config), device, context: accessory.context };
+        await f.bridge.sync([entry]); await f.settle();
+        const query = platform.sendCommandSpy.calls[0][0] as CommandParams;
+        assert.equal(query.command, '*#4*1##');
+        query.packet?.('*4*0*1##'); query.done?.(PKT.ACK, 0);
+        await f.settle();
+        const running = f.state(entry, 'thermostat').thermostatRunningState as { heat: boolean; cool: boolean };
+        assert.equal(running.heat, false);
+        assert.equal(running.cool, true);
+        assert.equal(platform.sendCommandSpy.calls.length, 1);
+    });
+
+    it('leaves programme mode on generic manual control and resolves its season before changing Matter systemMode', async t => {
+        const f = await fixture(t);
+        const platform = makeMockPlatform();
+        const accessory = makeMockAccessory(); accessory.addService('AccessoryInformation');
+        const config = { id: 1, zone: 1, where: '#1', matterMode: 'both' as const };
+        const device = new OwnThermostatAccessory(platform as unknown as OwnPlatformLike, accessory as unknown as PlatformAccessory, config);
+        t.after(() => device.destroy());
+        device.setOnline(true);
+        device.onData('*4*311*#1##');
+        const entry = { ...f.entry('thermostat', config), device, context: accessory.context };
+        await f.bridge.sync([entry]); await f.settle();
+        const previousMode = f.state(entry, 'thermostat').systemMode;
+        assert.equal(f.state(entry, 'onOff', 'programme').onOff, true);
+        device.onData('*4*310*#1##'); await f.settle();
+        assert.equal(device.snapshot().mode, undefined);
+        assert.equal(f.state(entry, 'onOff', 'programme').onOff, false);
+        assert.equal(f.state(entry, 'thermostat').systemMode, previousMode);
+        const query = platform.sendCommandSpy.calls[0][0] as CommandParams;
+        assert.equal(query.command, '*#4*1##');
+        query.packet?.('*4*0*1##'); query.done?.(PKT.ACK, 0); await f.settle();
+        assert.equal(device.snapshot().mode, 'cool');
+        assert.equal(f.state(entry, 'thermostat').systemMode, 3);
+        await f.write(entry, 'thermostat', { occupiedCoolingSetpoint: 2250 }); await f.settle();
+        assert.deepEqual(platform.sendCommandSpy.calls.map(([params]) => (params as CommandParams).command),
+            ['*#4*1##', '*#4*#1*#14*0225*3##']);
+    });
+
+    it('publishes normalized WHO4 setpoints back to Matter after fractional writes and relative commands', async t => {
+        const f = await fixture(t);
+        const platform = makeMockPlatform();
+        const accessory = makeMockAccessory(); accessory.addService('AccessoryInformation');
+        const config = { id: 1, zone: 1, where: '#1', matterMode: 'heat' as const };
+        const device = new OwnThermostatAccessory(platform as unknown as OwnPlatformLike, accessory as unknown as PlatformAccessory, config);
+        t.after(() => device.destroy());
+        device.setOnline(true);
+        device.onData('*4*110#0210*#1##');
+        const entry = { ...f.entry('thermostat', config), device, context: accessory.context };
+        await f.bridge.sync([entry]); await f.settle();
+        await f.command(entry, 'thermostat', 'setpointRaiseLower', { mode: 0, amount: 3 }); await f.settle();
+        assert.equal(device.snapshot().targetTemperature, 21.5);
+        assert.equal(f.state(entry, 'thermostat').occupiedHeatingSetpoint, 2150);
+        await f.write(entry, 'thermostat', { occupiedHeatingSetpoint: 2110 }); await f.settle();
+        assert.equal(device.snapshot().targetTemperature, 21);
+        assert.equal(f.state(entry, 'thermostat').occupiedHeatingSetpoint, 2100);
+        assert.deepEqual(platform.sendCommandSpy.calls.map(([params]) => (params as { command: string }).command),
+            ['*#4*#1*#14*0215*1##', '*#4*#1*#14*0210*1##']);
+    });
+
     it('publishes unknown blind positions and shares the calibration/STOP controls with HAP', async t => {
         const f = await fixture(t);
         const platform = makeMockPlatform();

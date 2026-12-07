@@ -19,6 +19,63 @@ function fixture(t: TestContext) {
 }
 
 describe('Light acknowledgement and HAP state', () => {
+    for (const queryTiming of ['before-command', 'during-command']) {
+        it(`ignores an old status response ${queryTiming} after an ON ACK`, async t => {
+            const f = fixture(t);
+            if (queryTiming === 'before-command') f.device.updateStatus();
+            const writing = f.power.handleSetRequest(true);
+            if (queryTiming === 'during-command') f.device.updateStatus();
+            const commandIndex = queryTiming === 'before-command' ? 1 : 0;
+            const queryIndex = 1 - commandIndex;
+            f.connections[commandIndex].onData(PKT.ACK); await writing;
+            f.device.onData('*1*1*1##');
+            f.connections[queryIndex].onData('*1*0*1##');
+            f.connections[queryIndex].onData(PKT.ACK);
+            t.mock.timers.tick(0);
+            assert.equal(f.device.snapshot().on, true);
+            assert.equal(f.power.value, true);
+            f.device.onData('*1*0*1##');
+            assert.equal(f.device.snapshot().on, false, 'a real wall event must still be accepted');
+        });
+    }
+
+    it('accepts multiple fresh status frames but invalidates the query on a subscriber command', async t => {
+        const f = fixture(t);
+        f.device.updateStatus();
+        f.connections[0].onData('*1*5*1##');
+        f.connections[0].onData('*1*6*1##');
+        assert.equal(f.device.snapshot().brightness, 60);
+        let writing: void | Promise<void>;
+        const unsubscribe = f.device.subscribe(event => {
+            if (event.type === 'state' && event.state.brightness === 70) {
+                unsubscribe();
+                writing = f.device.execute({ type: 'brightness', value: 80 });
+            }
+        });
+        f.connections[0].onData('*1*7*1##');
+        f.connections[1].onData(PKT.ACK); await writing!;
+        f.connections[0].onData('*1*0*1##'); f.connections[0].onData(PKT.ACK);
+        assert.equal(f.device.snapshot().brightness, 80);
+        assert.equal(f.device.snapshot().on, true);
+    });
+
+    for (const reportBeforeAck of [true, false]) {
+        it(`uses generic ON after DIM1 OFF and accepts the dimmer's restored level ${reportBeforeAck ? 'before' : 'after'} ACK`, async t => {
+            const f = fixture(t);
+            f.device.onData('*1*7*1##');
+            f.device.onData('*#1*1*1*100*0##');
+            const writing = f.power.handleSetRequest(true);
+            assert.deepEqual(f.sent, ['*1*1*1##']);
+            if (reportBeforeAck) f.device.onData('*1*8*1##');
+            f.connections[0].onData(PKT.ACK); await writing;
+            if (!reportBeforeAck) f.device.onData('*1*8*1##');
+            t.mock.timers.tick(0);
+            assert.equal(f.device.snapshot().brightness, 80);
+            assert.equal(f.brightness.value, 80);
+            assert.equal(f.power.value, true);
+        });
+    }
+
     for (const { report, expected } of [
         { report: undefined, expected: 60 },
         { report: '*1*7*1##', expected: 70 },

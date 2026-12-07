@@ -34,7 +34,13 @@ node test.js         # Manual integration test against a real gateway (compile f
 |------|-----------|------|
 | [lib/OwnPlatform.ts](lib/OwnPlatform.ts) | `OwnPlatform` | Dynamic Platform; owns `OwnClient` (as `controller`), dispatches packets via `activeHandlers`, runs keep-alive watchdog |
 | [lib/OwnNet.ts](lib/OwnNet.ts) | `OwnConnection`, `OwnMonitor`, `OwnClient` | TCP networking, OpenWebNet auth handshake, command queue (concurrency auto-detected or config-driven) |
-| [lib/OwnAccessory.ts](lib/OwnAccessory.ts) | `OwnLightAccessory`, `OwnBlindAccessory`, `OwnThermostatAccessory`, `OwnScenarioAccessory`, `OwnContactAccessory`, `OwnEnergyAccessory` | HomeKit accessory implementations using `onGet`/`onSet` API |
+| [lib/OwnAccessory.ts](lib/OwnAccessory.ts) | Stable accessory exports | Compatibility entrypoint for the platform and integrations |
+| [lib/OwnAccessoryBase.ts](lib/OwnAccessoryBase.ts) | Shared HAP lifecycle | Write correction, command results and guarded status queries |
+| [lib/OwnConfig.ts](lib/OwnConfig.ts) | Configuration and platform types | Type-only boundary independent of concrete accessories |
+| [lib/OwnHapAccessories.ts](lib/OwnHapAccessories.ts) | Light/blind/sensor/action adapters | Concrete HAP presentation and shared device state |
+| [lib/OwnStatusGuard.ts](lib/OwnStatusGuard.ts) | Status request epoch | Commands and monitor events invalidate earlier queries; query replies do not invalidate one another |
+| [lib/OwnThermostatAccessory.ts](lib/OwnThermostatAccessory.ts) | `OwnThermostatAccessory` | Thermostat state, command ordering and HAP presentation |
+| [lib/OwnTemperatureProtocol.ts](lib/OwnTemperatureProtocol.ts) | WHO 4 decoder and command builders | Pure parsing, 0.5°C setpoint normalization, separate 0.1°C measurements |
 | [lib/OwnProtcol.ts](lib/OwnProtcol.ts) | `OwnProtcol` | Stateless packet parsing/encoding utilities and WHO constants |
 | [lib/OwnDevice.ts](lib/OwnDevice.ts) | `OwnDevice` | Shared command, snapshot and event contract for both protocols |
 | [lib/OwnMatterBridge.ts](lib/OwnMatterBridge.ts) | `OwnMatterBridge` | Matter descriptors, commands, state projection and cache reconciliation |
@@ -80,6 +86,57 @@ The plugin connects to a Legrand gateway over **raw TCP on port 20000** using th
 
 ### Accessory Behavior Notes
 
+- **Protocol boundaries**: `OwnProtcol` decodes WHO 1/2/9/18/25 reports;
+  `OwnTemperatureProtocol` decodes WHO 4. Apply decoded values only after exact
+  address matching. A dimmer power command uses WHAT 1/0, never a derived level.
+- **Blind plans**: `MotionPlan` distinguishes target, reference and identification
+  courses; timings live in `blindConstants.ts`. DIM 10 measurements/faults must not
+  be dropped as old simple echoes. Time-based motion downgrades `measured` to `estimated`.
+- **HAP writes**: light, blind and thermostat use the shared `setFromHap` /
+  `refreshHapState` mechanism so HAP's final commit cannot retain an obsolete target.
+- **Blind refusals**: the pending transmission's rejection handles UP/DOWN/STOP alike.
+  A late ACK releases its TCP slot but cannot revive a failed request. Hardware
+  `shutterStatus` remains authoritative for motion even if `shutterInfo` reports failure.
+- **F454 preparatory STOP**: a dispatched movement may first emit `1000#0` and
+  ordinary `0`, then its movement echoes. Correlate one STOP per representation
+  only when the pair begins before ACK/motion and within the dispatch echo window.
+  The normal STOP copy may follow the extended movement echo and ACK. Preserve
+  subsequent STOPs, DIM 10 and manual revision changes. Correlation belongs to the
+  transmission even when a newer target adopts/waits for that already-sent command.
+  Track normal/extended/dimension echoes separately; an old second representation
+  must not undo an intervening wall action. Fixtures preserve all ten field traces.
+- **Generic manual thermostat**: WHAT 310 is a typed event. Keep the season separately;
+  if missing, query the probe instead of assuming heat/cool or retaining AUTO. Source-tag
+  status replies so guarded batches remain usable until a newer command/monitor event.
+  Temperature-only writes in this mode use M=3 and track generic echoes separately
+  from explicit heat/cool intents. The season lookup has its own guard, consumes
+  only season data through that guard, and retries at most three times per lookup.
+  Other fields from the same response still use the general status guard.
+- **Thermostat activity**: DIM 20 is a typed per-output report. Route `Z#N` by the
+  configured `zone` with the strict address decoder; other dimensions at that
+  address must not become probe data. Aggregate known outputs and combine with
+  the observed season. Active outputs with unknown season reuse the bounded season
+  lookup; HAP activity reads report an error and Matter omits running flags until
+  resolved. A known DIM 19 aggregate takes precedence; output events trigger one
+  guarded refresh, with a follow-up only when newer output events invalidated it.
+  Never change target mode/setpoint or cancel user writes on actuator telemetry.
+- **Dispatch callbacks**: `OwnClient.commandFailure` is checked both before and after
+  `started`; the second check prevents subscriber-driven destruction/retargeting or
+  expiry from allowing an obsolete packet to reach the gateway.
+  TCP event handlers have their own exception boundary after `connect()` returns.
+  `completeCommand` isolates completion callbacks so teardown and queued commands
+  always proceed; finishing is idempotent even if callbacks or close listeners throw.
+- **Observed motion on failure**: `motionObserved` distinguishes accepted bus
+  reports from ACK fallback. All fault paths preserve online, bus-observed movement
+  until its deadline or a new STOP report; disconnects and disposal invalidate it.
+- **Blind notifications**: `notify` isolates adapter exceptions from motor control
+  and command promises. HAP rendering, cache persistence and state publication must
+  not prevent one another. Deferred persistence failures keep their batch until the
+  next checkpoint/STOP/shutdown without starting an unbounded retry loop.
+- **Thermostat addresses**: `temperatureAddresses` supplies distinct probe and
+  central control addresses. Discovery deduplicates WHO 4 using the same numeric
+  probe address that the controller queries; never strip `#` globally.
+
 - **Matter restoration**: Homebridge >= 2.5.0 restores composed thermostat/occupancy
   features in place. Detect it via `api.versionGreaterOrEqual`, preserving the 2.4
   reconstruction path. Custom dimmer LevelControl classes still require reconstruction
@@ -101,6 +158,10 @@ When `asOutlet` or `sensorType` is changed in config, the accessory removes the 
 
 `OwnMonitor` (in `OwnNet.ts`) is the single reconnect mechanism:
 - After 30 s without a packet, sends a keep-alive probe (`*#13**15##` via WHO=13).
+- Successful keep-alive summaries are logged at most every ten minutes, with a
+  fresh confirmation after a failed probe or reconnection.
+- Incoming monitor traffic resets consecutive failures and cancels a pending
+  reconnect backoff; a recovered live connection must not be torn down by an old timer.
 - Retries up to 3 times; on the 3rd failure triggers a full reconnect.
 - Reconnect delay grows with each failed attempt (`reconnectSeconds × reconnectAttempts`, capped at 300 s).
 - If authentication fails (`auth-failed`), reconnection is permanently disabled until Homebridge restarts.

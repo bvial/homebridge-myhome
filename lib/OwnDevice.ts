@@ -20,6 +20,7 @@ export interface DeviceState {
     temperature?: number;
     targetTemperature?: number;
     mode?: DeviceMode;
+    /** Undefined when activity is unresolved (for example, an active actuator with unknown season). */
     activeMode?: Exclude<DeviceMode, 'auto'>;
     /** An open contact is triggered; this also covers motion/leak/smoke/CO inputs. */
     triggered?: boolean;

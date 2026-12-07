@@ -3,6 +3,7 @@ import { PLUGIN_NAME, PLATFORM_NAME } from './constants';
 import { errorMessage, STATUS_UPDATE_STAGGER_MS, isValidConfig } from './utils';
 import { OwnClient } from './OwnNet';
 import { OwnProtcol, WHO } from './OwnProtcol';
+import { temperatureAddresses } from './OwnTemperatureProtocol';
 import { runStatusScan, ScanFound } from './scanHelper';
 import { OwnMatterBridge } from './OwnMatterBridge';
 import type { DeviceKind } from './OwnDevice';
@@ -489,8 +490,15 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
     private flushPersistence(): void {
         clearTimeout(this.persistenceTimer);
         this.persistenceTimer = undefined;
-        if (this.pendingPersistence.size) this.api.updatePlatformAccessories([...this.pendingPersistence]);
-        this.pendingPersistence.clear();
+        if (!this.pendingPersistence.size) return;
+        try {
+            this.api.updatePlatformAccessories([...this.pendingPersistence]);
+            this.pendingPersistence.clear();
+        } catch (err) {
+            // Keep the batch for the next checkpoint/STOP or shutdown. A cache
+            // failure must not escape the deferred timer or prevent teardown.
+            this.log.warn('Accessory persistence failed: %s', errorMessage(err));
+        }
     }
 
     // ─── Auto-discovery ───────────────────────────────────────────────────────
@@ -585,7 +593,8 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
         };
         add(1,  cfg.lights);
         add(2,  cfg.blinds);
-        add(4,  cfg.thermostats);
+        const thermostats = Array.isArray(cfg.thermostats) ? cfg.thermostats.filter(isValidConfig) : [];
+        add(4, thermostats.map(config => ({ id: config.id, where: temperatureAddresses(config).probe })));
         const contacts = Array.isArray(cfg.contacts) ? cfg.contacts.filter((c: ContactConfig) => isValidConfig(c)) : [];
         add(9, contacts.filter(c => !c.protocol || c.protocol === 'auxiliary'));
         add(25, contacts.filter(c => c.protocol === 'dry-contact' || c.protocol === 'ir')

@@ -143,6 +143,27 @@ function makePlatformInstance(config: Record<string, unknown>, api: MockApi): Ow
 }
 
 describe('OwnPlatform.discoverDevices', () => {
+    it('routes individual thermostat outputs to their exact zone and rejects foreign actuator-shaped data', t => {
+        const api = makeMockApi();
+        const platform = makePlatformInstance({ host: '127.0.0.1',
+            thermostats: [{ id: 1, zone: 1 }, { id: 11, zone: 11 }],
+        }, api);
+        t.after(() => platform.activeHandlers.forEach(handler => handler.destroy()));
+        platform.discoverDevices();
+        platform.setAllOnline(true);
+        platform.onMonitor('*4*110#0220*#0#1##');
+        platform.onMonitor('*#4*1#1*20*1##');
+        assert.equal(platform.activeHandlers[0].snapshot().activeMode, 'heat');
+        assert.equal(platform.activeHandlers[1].snapshot().activeMode, 'off');
+        platform.onMonitor('*#4*1#1*0*0999##');
+        platform.onMonitor('*#4*1#10*20*0##');
+        platform.onMonitor('*#1*1#1*20*0##');
+        assert.equal(platform.activeHandlers[0].snapshot().temperature, 0);
+        assert.equal(platform.activeHandlers[0].snapshot().activeMode, 'heat');
+        platform.onMonitor('*#4*1#1*20*0##');
+        assert.equal(platform.activeHandlers[0].snapshot().activeMode, 'off');
+    });
+
     it('skips malformed device entries before generating or registering accessories', () => {
         const api = makeMockApi();
         const platform = makePlatformInstance({ host: '127.0.0.1', lights: [null, {}, { id: 1, name: 'Valid' }], blinds: 'not-an-array' }, api);
@@ -178,6 +199,28 @@ describe('OwnPlatform.discoverDevices', () => {
         assert.equal(api.updated.length, 2);
         t.mock.timers.tick(1000);
         assert.equal(api.updated.length, 2);
+    });
+
+    it('retains a failed deferred cache batch and retries it on the next checkpoint', t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const api = makeMockApi();
+        const platform = makePlatformInstance({ host: '127.0.0.1' }, api);
+        const first = makeAccessoryStub('Blind 1', 'blind-1');
+        const second = makeAccessoryStub('Blind 2', 'blind-2');
+        const update = api.updatePlatformAccessories;
+        let attempts = 0;
+        api.updatePlatformAccessories = (...args) => {
+            if (++attempts === 1) throw new Error('cache unavailable');
+            update(...args);
+        };
+        platform.persistAccessory(first, false);
+        assert.doesNotThrow(() => t.mock.timers.tick(1000));
+        t.mock.timers.tick(30000);
+        assert.equal(attempts, 1, 'no unbounded retry loop on storage failure');
+        platform.persistAccessory(second, true);
+        assert.deepEqual(api.updated, [[[first, second]]]);
+        platform.persistAccessory(second, true);
+        assert.deepEqual(api.updated[1], [[second]], 'successful persistence clears the old batch');
     });
 
     it('registers new light accessory', () => {
@@ -716,6 +759,45 @@ describe('OwnPlatform.autoDiscover', () => {
     function scan(platform: OwnPlatform): Promise<void> {
         return (platform as unknown as { runAutoDiscovery(ctrl: OwnClient): Promise<void> })
             .runAutoDiscovery(platform.controller);
+    }
+
+    for (const cached of [false, true]) {
+        it(`deduplicates a ${cached ? 'cached' : 'new'} thermostat probe independently of its control address`, async t => {
+            const api = makeMockApi();
+            const platform = makePlatformInstance({
+                host: '127.0.0.1', autoDiscover: true, autoDiscoverMaxAddr: 2,
+                thermostats: [{ id: 1, zone: 2, where: '#2' }],
+            }, api);
+            t.after(() => platform.activeHandlers.forEach(handler => handler.destroy()));
+            if (cached) {
+                for (const id of [1, 2]) {
+                    const accessory = makeAccessoryStub(`Thermostat ${id}`, api.hap.uuid.generate(`myhome-auto-4-${id}`));
+                    accessory.context = { autoDiscovered: true, autoWho: 4, autoId: id, type: 'thermostat', device: { id, zone: id } };
+                    platform.configureAccessory(accessory);
+                }
+            }
+            platform.discoverDevices();
+            platform.controller.sendCommand = params => {
+                const id = params.command.match(/^\*#4\*([12])##$/)?.[1];
+                if (id) params.packet?.(`*#4*${id}*0*0200##`);
+                params.done?.(PKT.ACK, 0);
+                return true;
+            };
+            await scan(platform);
+            assert.equal(platform.activeHandlers.length, 2);
+            assert.equal(platform.cachedAccessories.length, 2);
+            assert.ok(!platform.cachedAccessories.some(a => a.UUID === api.hap.uuid.generate('myhome-auto-4-1')));
+            assert.ok(platform.cachedAccessories.some(a => a.UUID === api.hap.uuid.generate('myhome-auto-4-2')),
+                'a different probe must survive even when its number matches the control address');
+            const manual = platform.activeHandlers.find(h => h.accessory.UUID === api.hap.uuid.generate('myhome-thermostat-1'))!;
+            assert.ok(manual.checkWhere('1'));
+            assert.ok(manual.checkWhere('#2'));
+            assert.equal(manual.checkWhere('2'), false);
+            const commands: string[] = [];
+            platform.controller.sendCommand = params => { commands.push(params.command); params.done?.(PKT.ACK, 0); return true; };
+            manual.updateStatus();
+            assert.deepEqual(commands, ['*#4*#2##', '*#4*1##']);
+        });
     }
 
     it('restores the HomeKit category and blind position from an auto-discovered Matter cache', async () => {

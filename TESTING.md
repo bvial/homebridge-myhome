@@ -45,12 +45,36 @@ Node 22/24/26 × Homebridge 2.4.0/2.5.0. Voir le
 
 ### Tests du protocole et de la restauration
 
+- `OwnTemperatureProtocol.test.ts` : consignes au demi-degré, mesures au dixième,
+  modes, vannes et rejet des trames malformées. Les tests HAP et Matter vérifient
+  aussi les valeurs réellement acceptées et l'absence d'envoi en double.
+  Les consignes génériques M=3 sont testées pendant un changement de saison et avec
+  des échos retardés ; les lectures de saison couvrent réponses partielles, refus,
+  reprises bornées, reconnexion et annulation des reprises à l'arrêt.
+  DIM 20 couvre les valeurs 0..9, les adresses d'actionneurs, plusieurs sorties
+  actives, les saisons manquantes et l'indépendance des écritures de consigne.
+  Les tests HAP et Matter réel vérifient l'activité publiée. Les états agrégés
+  DIM 19 restent prioritaires et leurs relectures sont protégées des réponses
+  périmées, coalescées et arrêtées lors d'une déconnexion/destruction.
+- `OwnStatusGuard.test.ts` et les tests HAP des lampes/thermostats : réponses de
+  statut périmées, plusieurs réponses valides d'une même requête et invalidation
+  par une commande lancée depuis un abonné synchrone.
+- `scanHelper.test.ts` : présence d'un état décodable obligatoire, et rejet des
+  WHAT inconnus ou des messages WHO 25 qui ne représentent pas un contact/IR.
+- `OwnProtcol.test.ts` conserve tous les aller-retours de température dans un test
+  tabulaire : 1 001 valeurs de −50 à +50 °C. Le nombre de tests affichés diminue
+  sans supprimer ces assertions.
 - `OpenWebNetSpec.test.ts` : niveaux WHAT/DIM, adresses, scénarios, polarité des
   contacts/IR, énergie, chauffage et réponses nécessaires à la découverte.
 - `OwnAuth.test.ts` : vecteurs SHA-1/SHA-256 recoupés avec `hashlib`, preuve
   serveur, refus d'authentification et fermeture pendant l'établissement de session.
 - `OwnMatterReal.test.ts` : conservation des endpoints composés sous Homebridge
   2.5, compatibilité de restauration 2.4 et commandes des variateurs après redémarrage.
+- `OwnPlatform.test.ts` : déduplication des sondes WHO 4 indépendamment de l'adresse
+  centrale, avec et sans cache ; conservation puis reprise d'un lot de persistance
+  échoué au checkpoint suivant.
+- `OwnNet.test.ts` : la reprise du trafic monitoring remet à zéro les échecs du
+  watchdog et annule une reconnexion en attente, y compris pendant le backoff.
 
 Pour reproduire le contrôle d'une version de Homebridge dans une copie de travail :
 
@@ -69,10 +93,31 @@ npm test
 - `OwnBlindController.test.ts` : inversions rapides, dernière consigne prioritaire,
   STOP mural pendant une requête, calibration refusée/interrompue ou finie en butée,
   DIM 10 (position mesurée/inconnue, refus), reconnexion et cache.
+  Les mesures/refus DIM 10 reçus pendant un ancien écho STOP ou la fenêtre fantôme
+  F454 doivent toujours être pris en compte.
+  Un STOP refusé doit échouer avant l'ACK sans effacer le mouvement indiqué par
+  le matériel ; le suivi temporel conserve une durée bornée et un état de défaut.
+  Les NACK après une nouvelle montée/descente murale, les STOP automatiques refusés
+  et les STOP effectivement confirmés sur le bus ont leurs cas distincts.
+  `test/fixtures/f454Startup.ts` conserve les dix séquences WHO 2 du premier essai
+  matériel, sans données d'appairage. Le STOP préparatoire peut avoir sa copie
+  normale après le retour de descente et l'ACK. Les tests couvrent aussi les STOP
+  ultérieurs, la fenêtre expirée, DIM 10, NACK et les changements rapides de cible.
 - `OwnNet.test.ts` : réserve et priorité STOP, annulation avant écriture et expiration
   des commandes obsolètes, tout en conservant l'ordre par appareil.
+  La validation est aussi exercée après `started`, y compris une destruction de
+  contrôleur depuis un abonné synchrone et une expiration pendant le callback.
+  Les exceptions de prédicat, `started`, lecture de paquet, écriture et fin de
+  commande sont injectées après le retour de `connect()` : les tests vérifient
+  l'appel unique de fin, la fermeture du socket et le démarrage de la commande suivante.
 - `OwnBlindHap.test.ts` et `OwnMatterReal.test.ts` : erreurs, position inconnue,
   contrôle de calibration et synchronisation des protocoles avec les véritables services.
+  La finalisation HAP est aussi testée avec un STOP intercalé et un abonné synchrone.
+  Les erreurs de notification/persistance au départ, à l'ACK, en cours de suivi et
+  à l'ACK du STOP doivent laisser la commande se terminer, publier l'état et envoyer
+  le STOP à l'échéance. Un échec du rendu HAP ne doit pas empêcher ces opérations.
+  Un scénario HAP réel rejoue la calibration F454 depuis 0 %, puis une ouverture
+  à 50 % avec le même préambule STOP et vérifie la commande d'arrêt et l'état final.
 
 La régression des commandes de volet 0.5.0 est couverte par une ouverture HomeKit
 depuis 0 %, avec le cache historique, puis après un refus d'actionneur et des

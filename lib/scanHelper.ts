@@ -1,6 +1,7 @@
 import type { OwnClient } from './OwnNet';
 import { PKT } from './OwnNet';
 import { OwnProtcol } from './OwnProtcol';
+import { decodeTemperatureReport } from './OwnTemperatureProtocol';
 import { COMMAND_QUEUE_CAPACITY } from './utils';
 
 export interface ScanFound {
@@ -15,10 +16,18 @@ const THERMOSTAT_MAX_ZONE = 99;
 /** Batch size kept safely below COMMAND_QUEUE_CAPACITY. */
 const SCAN_BATCH = Math.floor(COMMAND_QUEUE_CAPACITY * 0.8);
 
+const STATE_DECODERS: Record<number, (packet: string) => { where: string } | null> = {
+    1: OwnProtcol.decodeLightState,
+    2: OwnProtcol.decodeBlindReport,
+    4: decodeTemperatureReport,
+    9: packet => OwnProtcol.decodeContactState(packet, 'auxiliary'),
+    18: OwnProtcol.decodePowerState,
+    25: packet => OwnProtcol.decodeContactState(packet, 'dry-contact'),
+};
+
 /**
  * Probe the gateway for devices responding to status queries.
- * Sends *#WHO*WHERE## for WHO=1/2/9/18 on addresses 1..maxAddr,
- * and *#4*ZONE## for WHO=4 on zones 1..THERMOSTAT_MAX_ZONE.
+ * Probes WHO 1/2/9, WHO 18 at 5N, WHO 25 at 3N and WHO 4 zones up to 99.
  *
  * Detection rules:
  *   ACK confirms a request was sent; a matching state/dimension reply is required
@@ -48,8 +57,8 @@ export async function runStatusScan(client: OwnClient, maxAddr: number): Promise
                     command,
                     stopon: [PKT.ACK, PKT.NACK],
                     packet: p => {
-                        const info = OwnProtcol.extractPacketInfo(p);
-                        if (info.who === who && info.where === where) pkts.push(p);
+                        const state = STATE_DECODERS[who]?.(p);
+                        if (state?.where === where) pkts.push(p);
                     },
                     done: pkt => {
                         if (pkt === PKT.NACK) { resolve(); return; }

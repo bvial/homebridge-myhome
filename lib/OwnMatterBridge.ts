@@ -2,6 +2,7 @@ import type { API, Logging, MatterAccessory, MatterAPI } from 'homebridge';
 import type { DeviceCommand, DeviceCommandOptions, DeviceEvent, DeviceKind, DeviceState, OwnDevice } from './OwnDevice';
 import { PLUGIN_NAME, PLATFORM_NAME, PLUGIN_VERSION } from './constants';
 import { errorMessage } from './utils';
+import { normalizeSetpoint } from './OwnTemperatureProtocol';
 
 export interface MatterDeviceEntry {
     UUID: string;
@@ -354,9 +355,10 @@ export class OwnMatterBridge {
         const attribute = mode === 'heat' ? 'occupiedHeatingSetpoint' : 'occupiedCoolingSetpoint';
         if (typeof value === 'number' && record.thermostatEcho?.[attribute] === value) return Promise.resolve();
         const configured = this.matterMode(record);
-        const requested = this.numberInRange(value, 500, 3000);
+        const requested = normalizeSetpoint(this.numberInRange(value, 500, 3000) / 100) * 100;
         const state = record.entry.device.snapshot();
-        // setpointRaiseLower also raises an attribute-change event inside Matter.
+        // Compare the normalized OWN setpoint: Matter can echo the original
+        // fractional request after the device has acknowledged its half-degree value.
         // In both-mode it may update both attributes for the one hardware target.
         if ((state.mode === 'heat' || state.mode === 'cool') && requested === temperature(state.targetTemperature)) {
             this.assertUsable(record);
@@ -401,9 +403,10 @@ export class OwnMatterBridge {
                 const systemMode = state.mode === 'off' ? 0 : record.manualMode === 'cool' ? 3 : 4;
                 clusters.thermostat = {
                     localTemperature: Math.round(clamp(finite(state.temperature, 0), -273.15, 327.67) * 100),
-                    systemMode, controlSequenceOfOperation: mode === 'both' ? 4 : mode === 'cool' ? 0 : 2,
+                    ...(state.mode !== undefined ? { systemMode } : {}),
+                    controlSequenceOfOperation: mode === 'both' ? 4 : mode === 'cool' ? 0 : 2,
                     // RunningMode requires Matter AutoMode; the relay bitmap works without it.
-                    thermostatRunningState: { heat: state.activeMode === 'heat', cool: state.activeMode === 'cool' },
+                    ...(state.activeMode !== undefined ? { thermostatRunningState: { heat: state.activeMode === 'heat', cool: state.activeMode === 'cool' } } : {}),
                     ...(mode !== 'cool' ? { occupiedHeatingSetpoint: temperature(state.targetTemperature), absMinHeatSetpointLimit: 500, absMaxHeatSetpointLimit: 3000, minHeatSetpointLimit: 500, maxHeatSetpointLimit: 3000 } : {}),
                     ...(mode !== 'heat' ? { occupiedCoolingSetpoint: temperature(state.targetTemperature), absMinCoolSetpointLimit: 500, absMaxCoolSetpointLimit: 3000, minCoolSetpointLimit: 500, maxCoolSetpointLimit: 3000 } : {}),
                 };

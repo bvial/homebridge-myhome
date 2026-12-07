@@ -20,6 +20,8 @@ export const WHO = {
 } as const;
 
 export type WhoValue = typeof WHO[keyof typeof WHO];
+const whoValues = new Set<number>(Object.values(WHO));
+export type ContactProtocol = 'auxiliary' | 'dry-contact' | 'ir';
 
 export interface PacketInfo {
     who: WhoValue | null;
@@ -49,28 +51,7 @@ export class OwnProtcol {
     }
     static getWhoType(who: string | number): WhoValue | null {
         const whoInt = parseInt(String(who), 10);
-        switch (whoInt) {
-            case 0: return WHO.scenario;
-            case 1: return WHO.light;
-            case 2: return WHO.automation;
-            case 3: return WHO.load;
-            case 4: return WHO.temperature;
-            case 5: return WHO.alarm;
-            case 7: return WHO.videoDoor;
-            case 9: return WHO.auxiliary;
-            case 13: return WHO.gateway;
-            case 15:
-            case 25: return WHO.CEN;
-            case 16: return WHO.soundSystem;
-            case 22: return WHO.soundDiffusion;
-            case 17: return WHO.scene;
-            case 18: return WHO.energy;
-            case 1000: return WHO.diagnostic;
-            case 1001: return WHO.autoDiagnostic;
-            case 1004: return WHO.heatingDiagnostic;
-            case 1013: return WHO.deviceDiagnostic;
-            default: return null;
-        }
+        return whoInt === 15 ? WHO.CEN : whoValues.has(whoInt) ? whoInt as WhoValue : null;
     }
 
     static extractPacketInfo(packet: string): PacketInfo {
@@ -114,6 +95,20 @@ export class OwnProtcol {
         if (!standard) return null;
         const what = Number(standard[1]) % 10;
         return { where: standard[2], direction: what === 0 ? 'stopped' : what === 1 ? 'opening' : 'closing' };
+    }
+
+    static decodeContactState(packet: string, protocol: ContactProtocol): { where: string; triggered: boolean } | null {
+        const fields = protocol === 'auxiliary' ? packet.match(/^\*9\*([01])\*([\d#]+)##$/)
+            : packet.match(/^\*25\*(31|32)#[01]\*([\d#]+)##$/);
+        if (!fields) return null;
+        return { where: fields[2], triggered: protocol === 'auxiliary' ? fields[1] === '1'
+            : protocol === 'ir' ? fields[1] === '31' : fields[1] === '32' };
+    }
+
+    static decodePowerState(packet: string): { where: string; watts: number } | null {
+        const fields = packet.match(/^\*#18\*([\d#]+)\*113\*(\d+)##$/);
+        if (!fields || !Number.isSafeInteger(Number(fields[2]))) return null;
+        return { where: fields[1], watts: Number(fields[2]) };
     }
 
     static decodeTemperature(data: string): number {

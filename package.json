@@ -1,7 +1,7 @@
 {
   "name": "homebridge-myhome-unik",
   "displayName": "MyHome (Legrand / BTicino)",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "MyHome Legrand plugin for homebridge",
   "license": "ISC",
   "keywords": [
@@ -14,7 +14,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/bvial/homebridge-myhome.git"
+    "url": "git+https://github.com/bvial/homebridge-myhome.git"
   },
   "bugs": {
     "url": "https://github.com/bvial/homebridge-myhome/issues"

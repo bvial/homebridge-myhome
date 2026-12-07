@@ -36,45 +36,31 @@ export function ownLevelToBrightness(level: number): number {
 
 /** Brightness blink for Light.identify */
 export const IDENTIFY_BLINK_MS = 500;
-/** Blind jog duration for identify (UP for Nms then STOP) */
+/** @deprecated Blind runtime timings live in blindConstants.ts. */
 export const IDENTIFY_JOG_MS = 1000;
 /** Scenario auto-reset window (Switch fallback) */
 export const SCENARIO_RESET_MS = 500;
 /** Door auto-reset window (LockMechanism — momentary relay) */
 export const DOOR_RESET_MS = 3000;
-/** Blind move() retry interval when a command is still pending */
+/** @deprecated Unused legacy retry timer; the controller now uses the command queue. */
 export const BLIND_MOVE_RETRY_INTERVAL_MS = 500;
-/** Max move() retries before giving up */
+/** @deprecated Unused legacy retry count. */
 export const BLIND_MAX_MOVE_RETRIES = 30;
-/** Confirmation timer after a blind command is dispatched */
+/** @deprecated Use BLIND_TIMING.echoWindow from blindConstants.ts. */
 export const BLIND_COMMAND_ECHO_TIMEOUT_MS = 1000;
-/** Margin added to (time + timeSlat) for the init calibration timer */
+/** @deprecated Use BLIND_TIMING.travelMargin from blindConstants.ts. */
 export const BLIND_INIT_CALIBRATION_MARGIN_MS = 1000;
-/** Grace window after a STOP packet during which a spurious direction packet
- *  (some BTicino gateways like F454 emit a stray direction byte immediately after
- *  a wall-switch STOP) is suppressed when it would otherwise be mis-interpreted
- *  as a new movement. */
+/** @deprecated Use BLIND_TIMING.postStopGrace from blindConstants.ts. */
 export const BLIND_POST_STOP_GRACE_MS = 150;
-/** Safety timeout for silent physical end-stops — if the blind reaches 0% or 100%
- *  during a non-HomeKit movement and the gateway never emits a STOP packet, force
- *  the state back to STOPPED after this delay so HomeKit's PositionState doesn't
- *  stay INCREASING/DECREASING indefinitely. The effective delay is derived per-blind
- *  from its tick rate (see `armEndStopSafetyTimeout`); these bound that derivation so
- *  fast blinds don't linger for seconds and slow blinds with a legitimately delayed
- *  STOP aren't cut off mid-travel. */
+/** @deprecated Unused legacy end-stop timer bound. */
 export const BLIND_END_STOP_SAFETY_MIN_MS = 1500;
+/** @deprecated Unused legacy end-stop timer bound. */
 export const BLIND_END_STOP_SAFETY_MAX_MS = 5000;
-/** @deprecated Superseded by the derived floor/cap above. Retained as the fallback
- *  floor value and for the existing sanity test. */
+/** @deprecated Unused legacy end-stop timer. */
 export const BLIND_END_STOP_SAFETY_MS = 3000;
-/** Minimum interval between blind position ticks (slat zone floor) */
+/** @deprecated Unused legacy tick interval. */
 export const BLIND_MIN_TICK_MS = 50;
-/** Position tolerance (percentage points) within which a manual (wall-switch) movement
- *  that ends with a gateway STOP is snapped to the nearest end-stop (0% or 100%).
- *  A gateway STOP arriving while the timer-estimated position is already near an end-stop
- *  is treated as confirmation the blind physically reached that stop, so we recalibrate to
- *  the exact end value. This is the only reliable anchor to cancel accumulated timer drift on
- *  manual movements (HomeKit movements snap to `target` instead — see onData STOP handling). */
+/** @deprecated Unused: a manual STOP no longer snaps to an unverified endpoint. */
 export const BLIND_END_STOP_SNAP_PCT = 5;
 /** OwnClient command-queue busy threshold — accessories should throw RESOURCE_BUSY
  *  rather than enqueue new commands when the queue is at or above this depth.

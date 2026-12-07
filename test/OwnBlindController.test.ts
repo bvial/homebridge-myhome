@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { OwnBlindController, BlindError, type BlindConfig, type BlindState } from '../lib/OwnBlindController';
 import { makeMockClient, makeMockPlatform } from './helpers';
 import { PKT } from '../lib/OwnNet';
+import { f454ClosedStartup, f454OpenStartup88 } from './fixtures/f454Startup';
 
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 function approximately(actual: number, expected: number) { assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} should be close to ${expected}`); }
@@ -26,6 +27,307 @@ function fixture(t: TestContext, config: Partial<BlindConfig> = {}, context: Rec
 }
 
 describe('OwnBlindController', () => {
+    it('finishes the open shutter 88 capture with a timed STOP even without an end-stop event', async t => {
+        const trace = f454OpenStartup88;
+        const f = fixture(t, { where: trace.where }, { blindPosition: 100 });
+        const calibration = f.calibrate();
+        for (const frame of trace.frames) {
+            await f.tick(20);
+            if (frame === PKT.ACK) await f.ack(0);
+            else f.blind.onData(frame);
+        }
+        await calibration;
+        await f.tick(20890); // 20.990 s after dispatch; no natural STOP is injected
+        assert.deepEqual(f.sent, ['*2*2*88##']);
+        assert.equal(f.blind.snapshot().calibrating, true);
+        assert.equal(f.blind.snapshot().positionConfidence, 'unknown');
+        await f.tick(10);
+        assert.deepEqual(f.sent, ['*2*2*88##', '*2*0*88##']);
+        assert.equal(f.blind.snapshot().calibrating, true, 'the timed STOP still needs its command ACK');
+        await f.ack(1);
+        assert.equal(f.blind.snapshot().position, 0);
+        assert.equal(f.blind.snapshot().moving, 'stopped');
+        assert.equal(f.blind.snapshot().calibrating, false);
+        assert.equal(f.blind.snapshot().positionConfidence, 'calibrated');
+        await f.tick(72000);
+        assert.deepEqual(f.sent, ['*2*2*88##', '*2*0*88##'], 'no automatic movement is replayed during later monitor silence');
+    });
+
+    for (const trace of f454ClosedStartup) {
+        it(`preserves calibration through the captured F454 startup sequence for ${trace.where}`, async t => {
+            const f = fixture(t, { where: trace.where }, { blindPosition: 0 });
+            const calibration = f.calibrate();
+            for (const frame of trace.frames) {
+                await f.tick(20);
+                if (frame === PKT.ACK) await f.ack(0);
+                else f.blind.onData(frame);
+            }
+            assert.equal(f.blind.snapshot().calibrating, true);
+            await calibration;
+            assert.equal(f.blind.snapshot().positionConfidence, 'unknown', 'an initial STOP is not a measured endpoint');
+            await f.tick(21000 - trace.frames.length * 20);
+            assert.deepEqual(f.sent, [`*2*2*${trace.where}##`, `*2*0*${trace.where}##`]);
+            await f.ack(1);
+            assert.equal(f.blind.snapshot().calibrating, false);
+            assert.equal(f.blind.snapshot().moving, 'stopped');
+            assert.equal(f.blind.snapshot().position, 0);
+            assert.equal(f.blind.serialize().confidence, 'calibrated');
+            assert.equal(f.blind.serialize().wasMoving, false);
+        });
+    }
+
+    for (const interruption of ['before-dispatch', 'plain-stop', 'after-ack', 'after-movement', 'expired', 'DIM10', 'repeated-extended'] as const) {
+        it(`preserves a genuine ${interruption} STOP around F454 startup`, async t => {
+            const f = fixture(t, {}, { blindPosition: 50 }, interruption !== 'before-dispatch');
+            const calibration = f.calibrate();
+            const rejected = interruption === 'after-ack' ? undefined
+                : assert.rejects(calibration, (error: unknown) => error instanceof BlindError && error.code === 'cancelled');
+            if (interruption === 'after-ack') await f.ack(0);
+            if (interruption === 'after-movement') f.blind.onData('*2*1000#2*2##');
+            if (interruption === 'expired') await f.tick(1001);
+            if (interruption === 'repeated-extended') f.blind.onData('*2*1000#0*2##');
+            f.blind.onData(interruption === 'plain-stop' ? '*2*0*2##'
+                : interruption === 'DIM10' ? '*#2*2*10*10*40*0*0##' : '*2*1000#0*2##');
+            if (interruption === 'before-dispatch') f.connections[0].emit('connected');
+            else if (interruption !== 'after-ack') await f.ack(0);
+            // After ACK the public promise has already resolved; interruption
+            // is checked through the operation state instead.
+            if (rejected) await rejected;
+            else await calibration;
+            assert.equal(f.blind.snapshot().calibrating, false);
+            assert.equal(f.blind.snapshot().moving, 'stopped');
+            await f.tick(30000);
+            assert.equal(f.sent.length, interruption === 'before-dispatch' ? 0 : 1);
+        });
+    }
+
+    it('does not revive an interrupted movement from its second echo representation', async t => {
+        const f = fixture(t);
+        const calibration = f.calibrate();
+        const rejected = assert.rejects(calibration);
+        f.blind.onData('*2*1000#2*2##');
+        f.blind.onData('*2*0*2##');
+        await f.tick(200); // beyond the short F454 phantom window
+        f.blind.onData('*2*2*2##'); // delayed normal copy of the extended DOWN
+        await f.ack(0); await rejected;
+        assert.equal(f.blind.snapshot().moving, 'stopped');
+        assert.equal(f.blind.snapshot().calibrating, false);
+        await f.tick(30000);
+        assert.equal(f.sent.length, 1);
+    });
+
+    it('honors a STOP after the preparatory pair and drops both late movement echoes', async t => {
+        const f = fixture(t);
+        const calibration = f.calibrate();
+        const rejected = assert.rejects(calibration);
+        f.blind.onData('*2*1000#0*2##'); f.blind.onData('*2*0*2##');
+        f.blind.onData('*2*0*2##'); // another STOP is not part of the initial pair
+        await f.tick(200);
+        f.blind.onData('*2*1000#2*2##'); f.blind.onData('*2*2*2##');
+        await f.ack(0); await rejected;
+        await f.tick(30000);
+        assert.equal(f.blind.snapshot().moving, 'stopped');
+        assert.equal(f.blind.snapshot().calibrating, false);
+        assert.deepEqual(f.sent, ['*2*2*2##']);
+    });
+
+    it('does not correlate a late second preparatory STOP past the dispatch window', async t => {
+        const f = fixture(t);
+        const calibration = f.calibrate();
+        f.blind.onData('*2*1000#0*2##'); f.blind.onData('*2*1000#2*2##');
+        await f.ack(0); await calibration;
+        await f.tick(1001);
+        f.blind.onData('*2*0*2##');
+        await f.tick(30000);
+        assert.equal(f.blind.snapshot().calibrating, false);
+        assert.equal(f.blind.snapshot().positionConfidence, 'unknown');
+        assert.equal(f.blind.snapshot().moving, 'stopped');
+        assert.deepEqual(f.sent, ['*2*2*2##']);
+    });
+
+    it('still rejects a movement NACK after its preparatory STOP', async t => {
+        const f = fixture(t);
+        const calibration = f.calibrate();
+        const rejected = assert.rejects(calibration, (error: unknown) => error instanceof BlindError && error.code === 'communication');
+        f.blind.onData('*2*1000#0*2##'); f.blind.onData('*2*0*2##');
+        f.connections[0].onData(PKT.NACK); await rejected;
+        await f.tick(30000);
+        assert.equal(f.blind.snapshot().calibrating, false);
+        assert.equal(f.blind.snapshot().positionConfidence, 'unknown');
+        assert.equal(f.blind.snapshot().blindPhase, 'fault');
+        assert.deepEqual(f.sent, ['*2*2*2##']);
+    });
+
+    for (const target of [90, 20]) {
+        it(`preserves a replacement target ${target} while the earlier command emits its F454 prelude`, async t => {
+            const f = fixture(t);
+            const first = f.move(80);
+            const latest = f.move(target);
+            await assert.rejects(first);
+            f.blind.onData('*2*1000#0*2##'); f.blind.onData('*2*0*2##');
+            f.blind.onData('*2*1000#1*2##'); await f.ack(0);
+            f.blind.onData('*2*1*2##');
+            assert.equal(f.blind.snapshot().targetPosition, target);
+            if (target === 20) {
+                assert.equal(f.sent[1], '*2*0*2##');
+                await f.ack(1);
+                f.blind.onData('*2*1000#0*2##'); f.blind.onData('*2*0*2##');
+                f.blind.onData('*2*1000#2*2##'); await f.ack(2);
+                f.blind.onData('*2*2*2##');
+            }
+            await latest;
+            await f.tick(target === 90 ? 8000 : 6000);
+            assert.equal(f.sent[f.sent.length - 1], '*2*0*2##');
+            await f.ack(f.connections.length - 1);
+            approximately(f.blind.snapshot().position, target);
+            assert.equal(f.blind.snapshot().moving, 'stopped');
+        });
+    }
+
+    for (const direction of ['opening', 'closing'] as const) {
+        it(`preserves a newer wall ${direction} after a STOP NACK`, async t => {
+            const f = fixture(t);
+            const code = direction === 'opening' ? 1 : 2;
+            f.blind.onData(`*2*${code}*2##`); await f.tick(1000);
+            const stopping = f.stop();
+            const rejected = assert.rejects(stopping, (err: unknown) => err instanceof BlindError && err.code === 'communication');
+            f.blind.onData(`*2*${code}*2##`);
+            f.connections[0].onData(PKT.NACK); await rejected;
+            await f.tick(1000);
+            assert.equal(f.blind.snapshot().moving, direction);
+            approximately(f.blind.snapshot().position, direction === 'opening' ? 60 : 40);
+            assert.equal(f.blind.snapshot().blindPhase, 'fault');
+            assert.equal(f.blind.serialize().wasMoving, true);
+            assert.deepEqual(f.sent, ['*2*0*2##'], 'a failed STOP must not cause an automatic retry');
+            await f.tick(19000);
+            assert.equal(f.blind.snapshot().moving, 'stopped', 'tracking still has a finite deadline');
+            assert.equal(f.blind.snapshot().blindPhase, 'fault');
+        });
+    }
+
+    it('preserves observed movement when an automatic target STOP is rejected', async t => {
+        const f = fixture(t);
+        const move = f.move(60); f.blind.onData('*2*1*2##'); await f.ack(0); await move;
+        await f.tick(2000);
+        assert.equal(f.sent[1], '*2*0*2##');
+        f.blind.onData('*2*1*2##');
+        f.connections[1].onData(PKT.NACK); await settle();
+        await f.tick(1000);
+        assert.equal(f.blind.snapshot().moving, 'opening');
+        approximately(f.blind.snapshot().position, 65);
+        assert.equal(f.blind.snapshot().blindPhase, 'fault');
+        assert.equal(f.sent.length, 2);
+    });
+
+    it('keeps a bus-confirmed STOP after a later command NACK', async t => {
+        const f = fixture(t);
+        f.blind.onData('*2*1*2##'); await f.tick(1000);
+        const stopping = f.stop();
+        const rejected = assert.rejects(stopping);
+        f.blind.onData('*2*0*2##');
+        f.connections[0].onData(PKT.NACK); await rejected;
+        await f.tick(1000);
+        assert.equal(f.blind.snapshot().moving, 'stopped');
+        approximately(f.blind.snapshot().position, 55);
+    });
+
+    it('does not transmit if a dispatch subscriber destroys the controller', async t => {
+        const network = makeMockClient(makeMockPlatform().log);
+        let starting = 0;
+        const blind = new OwnBlindController(network.client, network.client.log,
+            { id: 2, time: 20, calibrateOnStart: false }, { blindPosition: 50 }, state => {
+                if (state.blindPhase === 'starting' && ++starting === 2) blind.destroy();
+            });
+        t.after(() => { blind.destroy(); network.client.destroy(); });
+        blind.setOnline(true);
+        await assert.rejects(blind.moveTo(80));
+        assert.deepEqual(network.sent, []);
+        assert.equal(network.client.activeCommands, 0);
+        assert.equal(blind.snapshot().online, false);
+    });
+
+    for (const direction of ['opening', 'closing'] as const) {
+        it(`keeps ${direction} telemetry after a refusal and rejects a pending STOP before ACK`, async t => {
+            const f = fixture(t);
+            const move = f.move(direction === 'opening' ? 80 : 20);
+            f.blind.onData(`*2*${direction === 'opening' ? 1 : 2}*2##`); await f.ack(0); await move;
+            const stopping = f.stop();
+            const rejected = assert.rejects(stopping, (err: unknown) => err instanceof BlindError && err.code === 'communication');
+            f.blind.onData(`*#2*2*10*${direction === 'opening' ? 11 : 12}*60*0*14##`);
+            await rejected;
+            assert.equal(f.blind.snapshot().moving, direction);
+            assert.equal(f.blind.snapshot().blindPhase, 'fault');
+            approximately(f.blind.snapshot().position, 60);
+            assert.equal(f.client.activeCommands, 1, 'transport remains in flight until its ACK');
+            await f.ack(1);
+            assert.equal(f.client.activeCommands, 0);
+            assert.equal(f.blind.snapshot().moving, direction, 'late ACK cannot manufacture a STOP');
+            await f.tick(1000);
+            approximately(f.blind.snapshot().position, direction === 'opening' ? 65 : 55);
+            assert.equal(f.sent.length, 2, 'a refusal must not trigger an automatic retry');
+            await f.tick(20000);
+            assert.equal(f.blind.snapshot().moving, 'stopped', 'lost final telemetry has a bounded tracking duration');
+            assert.equal(f.blind.snapshot().blindPhase, 'fault', 'a timer cannot clear the fault');
+            f.blind.onData('*#2*2*10*10*50*0*0##');
+            assert.equal(f.blind.snapshot().blindPhase, 'idle');
+            assert.equal(f.blind.snapshot().positionConfidence, 'measured');
+        });
+    }
+
+    it('preserves an explicitly reported movement when the command has already been ACKed', async t => {
+        const f = fixture(t);
+        const move = f.move(80); f.blind.onData('*2*1*2##'); await f.ack(0); await move;
+        f.blind.onData('*#2*2*10*11*60*0*14##');
+        await f.tick(1000);
+        assert.equal(f.blind.snapshot().moving, 'opening');
+        approximately(f.blind.snapshot().position, 65);
+        assert.equal(f.blind.snapshot().blindPhase, 'fault');
+    });
+
+    for (const info of [0, 12, 13, 14]) {
+        it(`applies a DIM10 stop with info=${info} instead of discarding it as an old STOP echo`, async t => {
+            const f = fixture(t);
+            const first = f.move(80); f.blind.onData('*2*1*2##'); await f.ack(0); await first;
+            const stop = f.stop(); await f.ack(1); await stop;
+            const next = f.move(100); await f.ack(2); await next;
+            f.blind.onData(`*#2*2*10*10*60*0*${info}##`);
+            assert.equal(f.blind.snapshot().moving, 'stopped');
+            assert.equal(f.blind.snapshot().position, 60);
+            assert.equal(f.blind.snapshot().blindPhase, info === 0 ? 'idle' : 'fault');
+            // A delayed simple UP echo cannot revive the movement after the measurement.
+            f.blind.onData('*2*1*2##');
+            assert.equal(f.blind.snapshot().moving, 'stopped');
+        });
+    }
+
+    it('accepts DIM10 telemetry during the F454 phantom window', async t => {
+        const f = fixture(t);
+        f.blind.onData('*2*2*2##'); await f.tick(1000); f.blind.onData('*2*0*2##');
+        f.blind.onData('*#2*2*10*12*40*0*0##');
+        assert.equal(f.blind.snapshot().position, 40);
+        assert.equal(f.blind.snapshot().moving, 'closing');
+    });
+
+    it('treats movement after a measured position as estimated until new absolute feedback', async t => {
+        const f = fixture(t);
+        f.blind.onData('*#2*2*10*10*50*0*0##');
+        const move = f.move(80); await f.ack(0); await move;
+        assert.equal(f.blind.snapshot().positionConfidence, 'estimated');
+        await f.tick(1000);
+        f.blind.onData('*#2*2*10*10*80*0*0##');
+        assert.equal(f.blind.snapshot().positionConfidence, 'measured');
+    });
+
+    it('accepts the first DIM10 movement before ACK without cancelling the command', async t => {
+        const f = fixture(t);
+        const move = f.move(80);
+        f.blind.onData('*#2*2*10*11*55*0*0##');
+        await f.ack(0); await move;
+        assert.equal(f.blind.snapshot().targetPosition, 80);
+        approximately(f.blind.snapshot().position, 55);
+        assert.equal(f.blind.snapshot().moving, 'opening');
+    });
+
     it('does not move the estimate before motion and catches up after delayed callbacks', async t => {
         const f = fixture(t);
         const accepted = f.move(80);
@@ -474,6 +776,7 @@ describe('OwnBlindController', () => {
         assert.equal(f.blind.snapshot().blindPhase, 'fault');
         assert.equal(f.blind.serialize().confidence, 'unknown');
         assert.equal(f.blind.serialize().wasMoving, true);
+        assert.equal(f.blind.snapshot().moving, 'stopped', 'an ACK-only estimate is not a fresh movement observation');
     });
 
     it('ignores wrong addresses and unsupported packets and handles extended directions', async t => {

@@ -347,6 +347,7 @@ export class OwnMonitor extends EventEmitter {
      *  Non-private: asserted by the test suite. */
     checkInFlight: boolean;
     private stopped = false;
+    private nextHealthyLogAt = 0;
 
     constructor(client: OwnClient) {
         super();
@@ -373,6 +374,7 @@ export class OwnMonitor extends EventEmitter {
         if (this.stopped) return;
         this.nbCheck = 0;
         this.checkInFlight = false;
+        this.nextHealthyLogAt = 0;
         clearTimeout(this.reconnectTimeout);
         this.reconnectTimeout = undefined;
         this.client.log.info('Start monitoring MyHome server');
@@ -391,6 +393,8 @@ export class OwnMonitor extends EventEmitter {
             this.emit('close');
         });
         this.connection.on('packet', (data: string) => {
+            this.reconnectAttempts = 0;
+            this.resetCheck();
             this.resetAutoConnectTimeout();
             this.emit('packet', data);
         });
@@ -425,11 +429,18 @@ export class OwnMonitor extends EventEmitter {
                         this.reconnectAttempts++;
                         this.connect();
                     } else {
-                        this.client.log.debug('Monitor: keep-alive acknowledged, connection healthy');
+                        // Summarize successful probes at most every ten minutes;
+                        // a failed probe or reconnect allows an immediate recovery log.
+                        const now = Date.now();
+                        if (now >= this.nextHealthyLogAt) {
+                            this.client.log.debug('Monitor: keep-alive acknowledged, connection healthy');
+                            this.nextHealthyLogAt = now + 10 * 60_000;
+                        }
                         this.resetCheck();
                         this.resetAutoConnectTimeout();
                     }
                 } else {
+                    this.nextHealthyLogAt = 0;
                     // Probe timed out or command queue dropped the packet: leave nbCheck as-is
                     // so the next checkTimeout tick counts as another failed probe. Do NOT
                     // reset the timer here — the outer resetAutoConnectTimeout() armed by
@@ -451,6 +462,9 @@ export class OwnMonitor extends EventEmitter {
 
     resetCheck(): void {
         this.nbCheck = 0;
+        // A recovered monitor must not be torn down by an old backoff timer.
+        clearTimeout(this.reconnectTimeout);
+        this.reconnectTimeout = undefined;
     }
 
     resetAutoConnectTimeout(): void {
@@ -600,7 +614,12 @@ export class OwnClient extends EventEmitter {
 
     private rejectQueued(params: CommandParams, failure: CommandFailure): void {
         this.detachQueuedAbort(params);
-        try { params.done?.(null, -1, failure); } catch (err) {
+        this.completeCommand(params, null, -1, failure);
+    }
+
+    /** Completion callbacks cannot interrupt slot cleanup or another queued command. */
+    private completeCommand(params: CommandParams, packet: string | null, index: number, failure?: CommandFailure): void {
+        try { params.done?.(packet, index, failure); } catch (err) {
             this.log.error('Command callback failed: %s', errorMessage(err));
         }
     }
@@ -615,10 +634,16 @@ export class OwnClient extends EventEmitter {
         this.processQueue();
     }
 
+    private commandFailure(params: CommandParams): CommandFailure | undefined {
+        if (this.destroyed || this.authenticationBlocked || params.signal?.aborted || (params.shouldSend && !params.shouldSend())) return 'cancelled';
+        if (params.expiresAt !== undefined && params.expiresAt <= Date.now()) return 'expired';
+        return undefined;
+    }
+
     executeCommand(params: CommandParams): void {
         if (this.destroyed) {
             this.releaseSlot();
-            params.done?.(null, -1);
+            this.completeCommand(params, null, -1);
             return;
         }
         let finished = false;
@@ -637,15 +662,26 @@ export class OwnClient extends EventEmitter {
             this.cancelActiveCommands.delete(cancel);
             try {
                 commandconn?.end();
+            } catch (err) {
+                this.log.error('Command connection cleanup failed: %s', errorMessage(err));
             } finally {
                 if (this.activeCommands > 0) this.activeCommands--;
                 try {
                     // Commit the result before dispatching another command for this device.
-                    params.done?.(packet, index, failure);
+                    this.completeCommand(params, packet, index, failure);
                 } finally {
                     if (params.serialKey) this.activeKeys.delete(params.serialKey);
                     this.processQueue();
                 }
+            }
+        };
+        // TCP events run after connect() returns. The setup try/catch below
+        // cannot catch callback or socket-write errors from those later events.
+        const guarded = <Args extends unknown[]>(callback: (...args: Args) => void) => (...args: Args): void => {
+            if (finished) return;
+            try { callback(...args); } catch (err) {
+                this.log.error('Command event failed: %s', errorMessage(err));
+                finish(null, -1);
             }
         };
         this.cancelActiveCommands.add(cancel);
@@ -656,21 +692,27 @@ export class OwnClient extends EventEmitter {
             const connection = this.newConnection(MODE.COMMAND, params.log);
             commandconn = connection;
             // Arm overall timeout right away so connection hangs or unhandled stalls don't freeze the queue
-            cmdTimeout = setTimeout(() => {
+            cmdTimeout = setTimeout(guarded(() => {
                 connection.log.debug('conn:%s command timeout', connection.id);
                 finish(null, -1, 'timeout');
-            }, COMMAND_TIMEOUT_MS);
+            }), COMMAND_TIMEOUT_MS);
 
-            connection.on('connected', () => {
+            connection.on('connected', guarded(() => {
+                if (finished || sent) return;
+                let failure = this.commandFailure(params);
                 if (finished) return;
-                if (params.shouldSend && !params.shouldSend()) return finish(null, -1, 'cancelled');
-                if (params.expiresAt !== undefined && params.expiresAt <= Date.now()) return finish(null, -1, 'expired');
+                if (failure) return finish(null, -1, failure);
                 params.started?.();
                 if (finished) return;
+                // started() can synchronously publish to subscribers which
+                // replace or destroy a device. Revalidate immediately at write.
+                failure = this.commandFailure(params);
+                if (finished) return;
+                if (failure) return finish(null, -1, failure);
                 sent = true;
                 connection.sendPacket(params.command);
-            });
-            connection.on('packet', (packet: string) => {
+            }));
+            connection.on('packet', guarded((packet: string) => {
                 if (finished) return;
 
                 if (params.stopon !== undefined) {
@@ -687,8 +729,8 @@ export class OwnClient extends EventEmitter {
                 // Explicit NACK stop conditions above keep their requested index.
                 if (packet === PKT.NACK) return finish(null, -1);
                 if (params.packet) params.packet(packet);
-            });
-            connection.on('auth-failed', () => this.blockAuthentication());
+            }));
+            connection.on('auth-failed', guarded(() => this.blockAuthentication()));
             connection.on('close', () => finish(null, -1));
             connection.connect();
         } catch (err) {
@@ -733,9 +775,7 @@ export class OwnClient extends EventEmitter {
         const queued = this.commandQueue.splice(0);
         for (const params of queued) {
             this.detachQueuedAbort(params);
-            try { params.done?.(null, -1); } catch (err) {
-                this.log.error('Command callback failed after authentication failure: %s', errorMessage(err));
-            }
+            this.completeCommand(params, null, -1);
         }
         for (const cancel of this.cancelActiveCommands) {
             try { cancel(); } catch (err) {
@@ -756,9 +796,7 @@ export class OwnClient extends EventEmitter {
         // Callbacks may enqueue more work or throw; neither may interrupt cleanup.
         for (const params of queued) {
             this.detachQueuedAbort(params);
-            try { params.done?.(null, -1); } catch (err) {
-                this.log.error('Command callback failed during shutdown: %s', errorMessage(err));
-            }
+            this.completeCommand(params, null, -1);
         }
         for (const cancel of this.cancelActiveCommands) {
             try { cancel(); } catch (err) {

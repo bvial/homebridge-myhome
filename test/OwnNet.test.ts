@@ -380,6 +380,92 @@ describe('OwnClient command lifecycle', () => {
         return { client, connections, sent };
     }
 
+    for (const phase of ['predicate', 'revalidation', 'started', 'packet', 'write'] as const) {
+        it(`isolates an asynchronous ${phase} error and advances the same-device queue`, t => {
+            t.mock.timers.enable({ apis: ['setTimeout'] });
+            const { client, connections, sent } = makeClient(false);
+            t.after(() => client.destroy());
+            const errors: unknown[][] = [];
+            client.log.error = (...args: unknown[]) => { errors.push(args); };
+            const completed: Array<[string | null, number]> = [];
+            let predicates = 0;
+            const fail = () => { throw new Error(`injected ${phase} failure`); };
+            client.sendCommand({
+                command: '*#1*42##', serialKey: 'device',
+                shouldSend: () => {
+                    predicates++;
+                    if (phase === 'predicate' || (phase === 'revalidation' && predicates === 2)) fail();
+                    return true;
+                },
+                started: phase === 'started' ? fail : undefined,
+                packet: phase === 'packet' ? fail : undefined,
+                done: (packet, index) => completed.push([packet, index]),
+            });
+            let nextCompleted = 0;
+            client.sendCommand({ command: '*1*1*42##', serialKey: 'device', done: () => { nextCompleted++; } });
+            if (phase === 'write') connections[0].sendPacket = fail;
+            connections[0].state = STATE.CONNECTED;
+            assert.doesNotThrow(() => connections[0].emit('connected'));
+            if (phase === 'packet') assert.doesNotThrow(() => connections[0].onData('*1*0*42##' + PKT.ACK));
+            assert.deepEqual(completed, [[null, -1]]);
+            assert.equal(connections[0].conn, null);
+            assert.equal(errors.length, 1);
+            assert.equal(connections.length, 2, 'the waiting command is dispatched immediately');
+            assert.equal(client.activeCommands, 1, 'only the next handshake remains active');
+            assert.equal(client.queueSize(), 0);
+            assert.deepEqual(sent, phase === 'packet' ? ['*#1*42##'] : []);
+            assert.doesNotThrow(() => {
+                connections[0].emit('connected');
+                connections[0].emit('packet', PKT.ACK);
+                connections[0].emit('close');
+            });
+            connections[1].state = STATE.CONNECTED;
+            connections[1].emit('connected'); connections[1].onData(PKT.ACK);
+            t.mock.timers.tick(COMMAND_TIMEOUT_MS);
+            assert.deepEqual(completed, [[null, -1]]);
+            assert.equal(nextCompleted, 1);
+            assert.equal(client.activeCommands, 0);
+            assert.equal(errors.length, 1);
+            assert.equal(sent[sent.length - 1], '*1*1*42##');
+        });
+    }
+
+    it('isolates a completion callback error without calling it twice or retaining the device key', t => {
+        const { client, connections } = makeClient(false);
+        t.after(() => client.destroy());
+        const completed: Array<[string | null, number]> = [];
+        const errors: unknown[][] = [];
+        client.log.error = (...args: unknown[]) => { errors.push(args); };
+        client.sendCommand({ command: 'first', serialKey: 'device', done: (packet, index) => {
+            completed.push([packet, index]); throw new Error('completion failed');
+        } });
+        client.sendCommand({ command: 'second', serialKey: 'device' });
+        connections[0].state = STATE.CONNECTED; connections[0].emit('connected');
+        assert.doesNotThrow(() => connections[0].onData(PKT.ACK));
+        assert.deepEqual(completed, [[PKT.ACK, 0]]);
+        assert.equal(errors.length, 1);
+        assert.equal(connections.length, 2);
+        connections[1].state = STATE.CONNECTED; connections[1].emit('connected'); connections[1].onData(PKT.ACK);
+        assert.equal(client.activeCommands, 0);
+        assert.equal(completed.length, 1);
+    });
+
+    it('settles despite an exception raised during connection cleanup', t => {
+        const { client, connections } = makeClient(false);
+        t.after(() => client.destroy());
+        let completed = 0;
+        client.sendCommand({ command: 'first', serialKey: 'device', done: () => { completed++; } });
+        client.sendCommand({ command: 'second', serialKey: 'device' });
+        connections[0].on('close', () => { throw new Error('close listener failed'); });
+        connections[0].state = STATE.CONNECTED; connections[0].emit('connected');
+        assert.doesNotThrow(() => connections[0].onData(PKT.ACK));
+        assert.equal(completed, 1);
+        assert.equal(connections[0].conn, null);
+        assert.equal(connections.length, 2);
+        connections[1].state = STATE.CONNECTED; connections[1].emit('connected'); connections[1].onData(PKT.ACK);
+        assert.equal(client.activeCommands, 0);
+    });
+
     it('finishes ACK exactly once before synchronous close and advances one queued command', t => {
         t.mock.timers.enable({ apis: ['setTimeout'] });
         const { client, connections, sent } = makeClient();
@@ -551,6 +637,35 @@ describe('OwnClient command lifecycle', () => {
         assert.deepEqual(sent, []);
         assert.equal(failure, 'cancelled');
         assert.equal(client.activeCommands, 0);
+    });
+
+    for (const invalidation of ['predicate', 'expiry'] as const) {
+        it(`rechecks ${invalidation} after started and settles only once`, t => {
+            const { client, connections, sent } = makeClient();
+            t.after(() => client.destroy());
+            let allowed = true;
+            const failures: string[] = [];
+            const params = { command: 'obsolete', shouldSend: () => allowed, expiresAt: Date.now() + 5000,
+                started: () => { if (invalidation === 'predicate') allowed = false; else params.expiresAt = 0; },
+                done: (_packet: string | null, _index: number, failure?: string) => { failures.push(failure!); },
+            };
+            client.sendCommand(params);
+            connections[0].emit('connected'); connections[0].emit('close');
+            assert.deepEqual(sent, []);
+            assert.deepEqual(failures, [invalidation === 'predicate' ? 'cancelled' : 'expired']);
+            assert.equal(client.activeCommands, 0);
+        });
+    }
+
+    it('does not write twice if connected is repeated before ACK', t => {
+        const { client, connections, sent } = makeClient();
+        t.after(() => client.destroy());
+        let completed = 0;
+        client.sendCommand({ command: 'once', done: () => { completed++; } });
+        connections[0].emit('connected');
+        assert.deepEqual(sent, ['once']);
+        connections[0].onData(PKT.ACK);
+        assert.equal(completed, 1);
     });
 
     it('expires stale movements while other commands still occupy the queue', t => {
@@ -741,6 +856,43 @@ describe('OwnMonitor reconnect logic', () => {
             newConnection: function () { return null as unknown as OwnConnection; },
             commands: commands,
         };
+    }
+
+    for (const recovery of ['between-probes', 'during-backoff']) {
+        it(`resets consecutive watchdog failures when monitor traffic resumes ${recovery}`, t => {
+            t.mock.timers.enable({ apis: ['setTimeout'] });
+            const client = makeMockClient();
+            const connections: OwnConnection[] = [];
+            client.newConnection = () => {
+                const connection = new OwnConnection('127.0.0.1', 20000, '', MODE.MONITOR, client.log);
+                connection.connect = () => {
+                    connection.conn = new Socket();
+                    connection.state = STATE.CONNECTED;
+                    connection.emit('connected');
+                };
+                connections.push(connection);
+                return connection;
+            };
+            const monitor = new OwnMonitor(client as unknown as OwnClient);
+            t.after(() => monitor.stop());
+            monitor.connect();
+            for (let i = 0; i < 3; i++) {
+                monitor.restartConnection();
+                client.commands[i].done!(null, -1);
+            }
+            if (recovery === 'during-backoff') {
+                monitor.restartConnection();
+                assert.notEqual(monitor.reconnectTimeout, undefined);
+            }
+            connections[0].onData('*1*1*11##');
+            assert.equal(monitor.nbCheck, 0, 'a live event breaks the series of failures');
+            assert.equal(monitor.reconnectAttempts, 0);
+            assert.equal(monitor.reconnectTimeout, undefined, 'recovery must cancel a scheduled reconnect');
+            t.mock.timers.tick(30000);
+            assert.equal(connections.length, 1);
+            assert.equal(client.commands.length, 4, 'after a new idle interval, probe rather than reconnect');
+            assert.equal(monitor.nbCheck, 1);
+        });
     }
 
     it('nbCheck increments on each restartConnection call when < 3 (probe resolved between ticks)', () => {
