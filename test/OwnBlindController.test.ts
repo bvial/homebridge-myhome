@@ -647,6 +647,27 @@ describe('OwnBlindController', () => {
         });
     }
 
+    it('accepts commands again once a plain report shows the disabled motor moving', async t => {
+        const f = fixture(t);
+        f.blind.onData('*#2*2*10*10*50*0*12##');
+        await assert.rejects(f.move(80));
+        f.blind.onData('*2*1*2##');
+        f.blind.onData('*2*0*2##');
+        const move = f.move(80); await f.ack(0); await move;
+        assert.deepEqual(f.sent, ['*2*1*2##']);
+    });
+
+    it('does not keep a disabled state across a gateway reconnect', async t => {
+        const f = fixture(t);
+        f.blind.onData('*#2*2*10*10*50*0*13##');
+        f.blind.onData('*2*0*2##');
+        await assert.rejects(f.move(80), 'a plain STOP alone does not re-enable the actuator');
+        f.blind.setOnline(false);
+        f.blind.setOnline(true);
+        const move = f.move(80); await f.ack(0); await move;
+        assert.deepEqual(f.sent, ['*2*1*2##']);
+    });
+
     it('allows an explicit opening after an earlier command-not-executed report', async t => {
         const f = fixture(t, {}, { blindPosition: 0 });
         f.blind.onData('*#2*2*10*10*0*0*14##');

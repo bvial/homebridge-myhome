@@ -20,6 +20,9 @@ All notable changes to this project are documented here.
 - Matter: an unknown room temperature is published as `null` instead of 0 °C.
 - Matter: SetpointRaiseLower past 5 or 30 °C now sets the limit instead of
   failing with a constraint error.
+- Blinds: a disabled-actuator report (shutterInfo 12/13) no longer blocks
+  commands until restart. It is cleared when the motor is seen moving again or
+  after a gateway reconnect; the gateway re-reports it if it still applies.
 - `npm run scan`: drafted blinds use `time: 30` and `calibrateOnStart: false`
   (no full closing at every restart), concurrency follows the detected gateway
   model, colliding WHO 9/WHO 25 contact ids are made unique, and an invalid

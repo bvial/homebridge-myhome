@@ -187,6 +187,8 @@ export class OwnBlindController {
             this.estimator.stop(this.now());
             this.motionObserved = false;
             this.phase = 'fault';
+            // A disabled state is re-reported by the gateway if it still applies.
+            this.actuatorDisabled = false;
             // A monitor failure can leave the command channel usable. Keep one
             // best-effort STOP, never replay an old movement on reconnect.
             if (needsStop) void this.send('stopped', this.generation).catch(err => this.log.warn('[%s] Disconnect STOP failed: %s', this.config.id, errorMessage(err)));
@@ -444,6 +446,11 @@ export class OwnBlindController {
             // A refusal describes one command. Only the explicit disabled states
             // may prevent subsequent user requests from reaching the gateway.
             this.actuatorDisabled = !!report.disabled;
+        } else if (this.actuatorDisabled && direction !== 'stopped') {
+            // Plain reports carry no shutterInfo, but a moving motor proves the
+            // actuator was re-enabled; otherwise every request would stay refused.
+            this.actuatorDisabled = false;
+            this.log.info('[%s] Blind actuator moving again: accepting commands', this.config.id);
         }
         const op = this.operation;
         const measuredTarget = typeof report.position === 'number' && op && report.position === op.plan.target;
