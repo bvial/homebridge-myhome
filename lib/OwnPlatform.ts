@@ -140,11 +140,17 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
         this.staggerTimers = [];
         if (api.matter) this.matterBridge = new OwnMatterBridge(api, log);
 
-        if (!['homekit', 'matter', 'both'].includes(this.config.expose)) {
-            throw new Error('homebridge-myhome: expose must be homekit, matter or both');
-        }
-        if (this.config.expose === 'matter' && !api.matter) {
-            throw new Error('homebridge-myhome: enable Matter on this Homebridge bridge before using expose=matter');
+        // Homebridge does not catch platform constructor errors: throwing here would
+        // stop the whole bridge. Refuse to start and keep cached accessories instead.
+        const configError = !['homekit', 'matter', 'both'].includes(this.config.expose)
+            ? 'expose must be homekit, matter or both'
+            : this.config.expose === 'matter' && !api.matter
+                ? 'enable Matter on this Homebridge bridge before using expose=matter'
+                : undefined;
+        if (configError) {
+            this.log.error(`homebridge-myhome: ${configError} — plugin will not start`);
+            this.stopped = true;
+            return;
         }
         if (this.config.expose === 'both' && !api.matter) {
             this.log.warn('Matter is disabled on this bridge; only HomeKit accessories will be published.');

@@ -4,6 +4,11 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- An invalid `expose` value, or `expose: "matter"` on a bridge without Matter,
+  no longer stops the whole Homebridge bridge. The plugin logs the error, does
+  not start, and keeps cached accessories.
+
 ## [0.5.3] — 2026-11-20
 
 Stable release of the beta 2 runtime, validated on a Raspberry Pi with an F454 gateway and classic HomeKit.

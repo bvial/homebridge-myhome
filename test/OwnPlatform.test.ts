@@ -740,12 +740,22 @@ describe('OwnPlatform Matter lifecycle', () => {
         assert.equal(monitorStarts, 0);
     });
 
-    it('requires Matter to be enabled before selecting Matter-only mode', () => {
-        const api = makeMockApi();
-        assert.throws(() => new OwnPlatform(makeMockPlatform().log, {
-            platform: 'MyHome', host: config.host, expose: 'matter',
-        }, api as unknown as API), /enable Matter/);
-    });
+    for (const [expose, message] of [['matter', /enable Matter/], ['hap', /expose must be/]] as const) {
+        it(`logs instead of crashing the bridge for expose=${expose}`, () => {
+            const api = makeMockApi();
+            const errors: string[] = [];
+            const log = { ...makeMockPlatform().log, error: (msg: string) => { errors.push(msg); } } as unknown as Logging;
+            const platform = new OwnPlatform(log, {
+                platform: 'MyHome', host: config.host, expose, lights: [{ id: 12 }],
+            }, api as unknown as API);
+            const cached = makeAccessoryStub('Light 12', api.hap.uuid.generate('myhome-light-12'));
+            platform.configureAccessory(cached);
+            assert.ok(errors.some(msg => message.test(msg)));
+            assert.equal(platform.controller, undefined);
+            assert.equal(platform.activeHandlers.length, 0);
+            assert.deepEqual(platform.cachedAccessories, [cached], 'a config mistake must not delete HomeKit accessories');
+        });
+    }
 });
 
 describe('OwnPlatform.autoDiscover', () => {
