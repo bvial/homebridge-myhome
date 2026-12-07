@@ -398,6 +398,13 @@
                             "type": "boolean",
                             "required": false,
                             "default": false
+                        },
+                        "ringEvents": {
+                            "title": "Doorbell event codes",
+                            "description": "WHO 7 event codes that ring the doorbell. Leave empty to ring on any event except the door release echo.",
+                            "type": "array",
+                            "required": false,
+                            "items": { "type": "integer", "minimum": 0 }
                         }
                     }
                 }

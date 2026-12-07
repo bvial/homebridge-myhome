@@ -85,6 +85,12 @@ one controller per device, so blind calibration, position tracking, polling, and
 gateway commands are shared. Energy display, button automations, and composed
 thermostat controls depend on the Matter application used.
 
+Each accessory's HomeKit identity is derived from its type and `id` only (not
+from `where` or `protocol`). The `id` must therefore be unique within each list:
+for example a WHO 9 contact and a WHO 25 contact cannot both use `id: 1`. Use a
+different `id` together with an explicit `where` for the second one. Changing an
+existing `id` creates a new accessory and drops its HomeKit automations.
+
 ## Device discovery
 
 The plugin includes a discovery tool that connects to the gateway and generates a draft config fragment:
@@ -336,6 +342,7 @@ Default mode: light sensor (watts reported as lux). With `asOutlet: true` the me
 | `name` | string | no | Display name |
 | `openCommand` | string | no | OWN command to send when the lock is opened (default `*7*19*<id>##`) |
 | `doorbell` | boolean | no | Add a linked `Doorbell` service that fires `SINGLE_PRESS` on incoming WHO=7 packets matching the address |
+| `ringEvents` | integer[] | no | WHO=7 event codes that ring the doorbell (e.g. `[1]`). When absent or empty, every event except the open-command echo rings |
 
 Exposed as `LockMechanism`. Setting the lock to UNSECURED sends the open command; the lock auto-resets to SECURED after 3 s (the relay is momentary). With `doorbell: true`, an incoming bus packet (e.g. an intercom button press) fires a HomeKit doorbell event for automation.
 

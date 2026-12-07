@@ -8,6 +8,20 @@ All notable changes to this project are documented here.
 - An invalid `expose` value, or `expose: "matter"` on a bridge without Matter,
   no longer stops the whole Homebridge bridge. The plugin logs the error, does
   not start, and keeps cached accessories.
+- Auto-discovered accessories now report the detected gateway model as their
+  hardware revision, like configured accessories.
+- Unrelated packets routed to a contact sensor are logged at debug level
+  instead of as errors.
+
+### Added
+- Door `ringEvents` option: restrict the doorbell to specific WHO 7 event
+  codes. Without it, behaviour is unchanged.
+
+### Changed
+- HAP status codes are taken from Homebridge when available.
+- Compile to ES2022 (Node.js 22 is the minimum supported version).
+- Added the ISC `LICENSE` file; CI checks the npm package contents.
+- README documents that HomeKit identity depends on each accessory's type and `id`.
 
 ## [0.5.3] — 2026-11-20
 

@@ -103,6 +103,7 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
     private stopped = false;
     private readonly pendingPersistence = new Set<PlatformAccessory>();
     private persistenceTimer?: ReturnType<typeof setTimeout>;
+    private hardwareRevision?: string;
     private readonly config: Required<Omit<MyHomeConfig, 'host' | 'maxConcurrent' | 'password'>> & { host?: string; password?: string; maxConcurrent?: number };
 
     constructor(
@@ -129,11 +130,12 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
         this.Service = api.hap.Service;
         this.Characteristic = api.hap.Characteristic;
         this.HapStatusError = api.hap.HapStatusError;
+        const status = api.hap.HAPStatus as unknown as Partial<Record<string, number>> | undefined;
         this.HAPStatus = {
-            NOT_ALLOWED_IN_CURRENT_STATE: -70412,
-            SERVICE_COMMUNICATION_FAILURE: -70402,
-            RESOURCE_BUSY: -70403,
-            OPERATION_TIMED_OUT: -70408,
+            NOT_ALLOWED_IN_CURRENT_STATE: status?.NOT_ALLOWED_IN_CURRENT_STATE ?? -70412,
+            SERVICE_COMMUNICATION_FAILURE: status?.SERVICE_COMMUNICATION_FAILURE ?? -70402,
+            RESOURCE_BUSY: status?.RESOURCE_BUSY ?? -70403,
+            OPERATION_TIMED_OUT: status?.OPERATION_TIMED_OUT ?? -70408,
         };
         this.cachedAccessories = [];
         this.activeHandlers = [];
@@ -202,7 +204,9 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
                     ctrl.maxConcurrent = recommendedConcurrency(model);
                     this.log.info(`maxConcurrent auto-set to ${ctrl.maxConcurrent} (gateway: ${label})`);
                 }
-                // Propagate detected gateway model to each accessory's HardwareRevision
+                // Propagate detected gateway model to each accessory's HardwareRevision,
+                // including handlers created later by auto-discovery.
+                this.hardwareRevision = label;
                 for (const handler of this.activeHandlers) handler.setHardwareRevision(label);
                 void this.finishDiscovery(ctrl).catch(err => {
                     this.log.error('Device discovery failed: %s', errorMessage(err));
@@ -406,6 +410,7 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
                 return;
         }
         if (handler) {
+            if (this.hardwareRevision !== undefined) handler.setHardwareRevision(this.hardwareRevision);
             handler.setOnline(false);
             this.activeHandlers.push(handler);
         }

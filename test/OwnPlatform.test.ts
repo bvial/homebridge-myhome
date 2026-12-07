@@ -771,6 +771,23 @@ describe('OwnPlatform.autoDiscover', () => {
             .runAutoDiscovery(platform.controller);
     }
 
+    it('applies the detected gateway model to auto-discovered accessories', async t => {
+        const api = makeMockApi();
+        const platform = makePlatformInstance({ host: '127.0.0.1', autoDiscover: true, autoDiscoverMaxAddr: 3 }, api);
+        t.after(() => platform.activeHandlers.forEach(handler => handler.destroy()));
+        const revisions: string[] = [];
+        t.mock.method(OwnLightAccessory.prototype, 'setHardwareRevision', (label: string) => { revisions.push(label); });
+        (platform as unknown as { hardwareRevision: string }).hardwareRevision = 'F454 (code 200)';
+        platform.controller.sendCommand = params => {
+            if (params.command === '*#1*3##') params.packet?.('*1*1*3##');
+            params.done?.(PKT.ACK, 0);
+            return true;
+        };
+        await scan(platform);
+        assert.equal(platform.activeHandlers.length, 1);
+        assert.deepEqual(revisions, ['F454 (code 200)']);
+    });
+
     for (const cached of [false, true]) {
         it(`deduplicates a ${cached ? 'cached' : 'new'} thermostat probe independently of its control address`, async t => {
             const api = makeMockApi();

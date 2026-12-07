@@ -29,4 +29,9 @@ export interface ContactConfig extends BaseConfig {
     where?: string;
 }
 export interface EnergyConfig extends BaseConfig { asOutlet?: boolean; where?: string }
-export interface DoorConfig extends BaseConfig { openCommand?: string; doorbell?: boolean }
+export interface DoorConfig extends BaseConfig {
+    openCommand?: string;
+    doorbell?: boolean;
+    /** WHO 7 event codes that ring the doorbell; any event except the open echo when absent. */
+    ringEvents?: number[];
+}

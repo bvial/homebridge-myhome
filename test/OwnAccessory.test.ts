@@ -556,11 +556,14 @@ describe('OwnContactAccessory', () => {
         assert.equal(handler.contactState, CONTACT_STATE.CONTACT_NOT_DETECTED);
     });
 
-    it('unknown packet logs error', () => {
+    it('unrelated packet is ignored without an error log', () => {
         const errors: unknown[] = [];
+        const debug: unknown[] = [];
         platform.log.error = ((...args: unknown[]) => { errors.push(args); }) as typeof platform.log.error;
+        platform.log.debug = ((...args: unknown[]) => { debug.push(args); }) as typeof platform.log.debug;
         handler.onData('*99*0*55##');
-        assert.ok(errors.length > 0);
+        assert.equal(errors.length, 0);
+        assert.ok(debug.length > 0);
     });
 
     it('checkWhere matches', () => {
@@ -841,6 +844,28 @@ describe("OwnDoorAccessory", () => {
         h.onData("*7*19*95##");
         assert.equal(svc.characteristics["ProgrammableSwitchEvent"].value, -1, "echo must not fire doorbell");
         h.destroy();
+    });
+
+    it("ringEvents restricts the doorbell to the listed WHO 7 events", () => {
+        const p = makeMockPlatform();
+        const a = makeMockAccessory();
+        a.addService("AccessoryInformation");
+        const h = new OwnDoorAccessory(p as unknown as P, a as unknown as A, { id: 94, doorbell: true, ringEvents: [8] });
+        const svc = a.services["Doorbell"];
+        svc.characteristics["ProgrammableSwitchEvent"].value = -1;
+        h.onData("*7*20*94##");
+        assert.equal(svc.characteristics["ProgrammableSwitchEvent"].value, -1, "unlisted event must not ring");
+        h.onData("*7*8*94##");
+        assert.equal(svc.characteristics["ProgrammableSwitchEvent"].value, 0, "listed event must ring");
+        h.destroy();
+    });
+
+    it("ringEvents rejects invalid event codes", () => {
+        const p = makeMockPlatform();
+        const a = makeMockAccessory();
+        a.addService("AccessoryInformation");
+        assert.throws(() => new OwnDoorAccessory(p as unknown as P, a as unknown as A,
+            { id: 94, doorbell: true, ringEvents: ["8"] as unknown as number[] }), /ringEvents/);
     });
 
     it("doorbell fires on broadcast packets (where=0)", () => {

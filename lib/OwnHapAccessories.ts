@@ -403,7 +403,7 @@ export class OwnContactAccessory extends OwnAccessory {
             this.sensorService.updateCharacteristic(this.stateChar, this.mapStateForSensor(this.contactState));
             this.publishState();
         } else {
-            this.log.error('[%s] Contact unknown packet:%s', this.id, packet);
+            this.log.debug('[%s] Contact ignoring packet:%s', this.id, packet);
         }
     }
 }
@@ -518,6 +518,7 @@ export class OwnDoorAccessory extends OwnAccessory {
     private openCommand: string;
     private openEventCode: string | null;
     private doorbellEnabled: boolean;
+    private readonly ringEvents?: ReadonlySet<string>;
     private lockService: InstanceType<typeof Service>;
     private doorbellService: InstanceType<typeof Service> | null;
     private resetTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -530,6 +531,12 @@ export class OwnDoorAccessory extends OwnAccessory {
 
         this.openCommand = config.openCommand ?? `*7*19*${this.id}##`;
         this.doorbellEnabled = config.doorbell ?? false;
+        if (config.ringEvents !== undefined) {
+            if (!Array.isArray(config.ringEvents) || !config.ringEvents.every(e => Number.isInteger(e) && e >= 0)) {
+                throw new Error('Door ringEvents must be a list of WHO 7 event codes');
+            }
+            if (config.ringEvents.length > 0) this.ringEvents = new Set(config.ringEvents.map(String));
+        }
         this.resetTimeout = undefined;
         this.doorbellService = null;
         this.currentLockState = this.Characteristic.LockCurrentState.SECURED;
@@ -619,6 +626,10 @@ export class OwnDoorAccessory extends OwnAccessory {
         const where = m[2];
         if (event === this.openEventCode) {
             this.log.debug('[%s] Doorbell ignoring open echo (event=%s)', this.id, event);
+            return;
+        }
+        if (this.ringEvents && !this.ringEvents.has(String(Number(event)))) {
+            this.log.debug('[%s] Doorbell ignoring event %s (not in ringEvents)', this.id, event);
             return;
         }
         const whereNum = parseInt(where, 10);
