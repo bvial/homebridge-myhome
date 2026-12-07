@@ -77,6 +77,15 @@ module.exports = [
         },
     },
 
+    // CommonJS tooling files such as this configuration.
+    {
+        files: ['**/*.js'],
+        languageOptions: {
+            sourceType: 'commonjs',
+            globals: { require: 'readonly', module: 'readonly', __dirname: 'readonly' },
+        },
+    },
+
     // Ignore build output and vendored files
     {
         ignores: ['dist/**', 'node_modules/**', 'test.js'],

@@ -46,9 +46,6 @@
     "docs/PROTOCOL_REVIEW.md",
     "TESTING.md"
   ],
-  "directories": {
-    "lib": "lib"
-  },
   "scripts": {
     "build": "tsc",
     "lint": "eslint 'lib/**/*.ts' 'test/**/*.ts' 'index.ts' 'scan.ts'",
