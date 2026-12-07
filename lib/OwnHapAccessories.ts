@@ -1,4 +1,4 @@
-import type { Characteristic, CharacteristicValue, Perms, PlatformAccessory, Service } from 'homebridge';
+import type { Characteristic, CharacteristicValue, Logging, Perms, PlatformAccessory, Service } from 'homebridge';
 import { OwnProtcol, WHO } from './OwnProtcol';
 import type { DeviceCommand, DeviceCommandOptions, DeviceState } from './OwnDevice';
 import { OwnBlindController, BlindError, type BlindConfig, type BlindState } from './OwnBlindController';
@@ -20,6 +20,15 @@ import {
     ENERGY_OUTLET_IN_USE_THRESHOLD_W,
     ENERGY_MIN_LIGHT_LEVEL,
 } from './utils';
+
+/** WHO 1 p.8 / WHO 2 p.10: warn when one accessory is configured on a multi-device address. */
+function warnMultiDeviceAddress(log: Logging, kind: 'light' | 'blind', id: number, where: string): void {
+    const scope = OwnProtcol.lightingAddressScope(where);
+    if (scope === 'point') return;
+    log.warn('[%s] %s address "%s" is %s, not a single device: commands affect several devices and its state cannot be tracked. '
+        + 'Use the two- or four-digit point address (e.g. 11, 0012) in "id" or "where".', id, kind === 'light' ? 'Light' : 'Blind', where,
+        scope === 'invalid' ? 'outside the OpenWebNet WHERE table' : `a ${scope} address`);
+}
 
 export class OwnLightAccessory extends OwnAccessory {
     value: boolean;
@@ -46,6 +55,7 @@ export class OwnLightAccessory extends OwnAccessory {
         this.brightness = 100;
         this.where = config.where ?? String(this.id);
         if (!OwnProtcol.isWhere(this.where)) throw new Error('Light where must be an OpenWebNet address');
+        warnMultiDeviceAddress(this.log, 'light', this.id, this.where);
         this.identifyTimeout = undefined;
 
         this.accessory.removeAllListeners('identify');
@@ -53,11 +63,15 @@ export class OwnLightAccessory extends OwnAccessory {
             this.log.info(`[${this.id}] Identify — blink`);
             this.statusGuard.invalidate();
             const wasOn = this.value;
-            this.controller.sendCommand({ command: `*1*0*${this.where}##`, log: this.log });
+            const send = (command: string) => this.controller.sendCommand({ command, log: this.log, serialKey: this.commandKey });
             clearTimeout(this.identifyTimeout);
+            this.identifyTimeout = undefined;
+            // WHO 1 p.11 §3.1.10: WHAT 18 is ON for 0.5 s, visible when the light is off.
+            if (!wasOn) { send(`*1*18*${this.where}##`); return; }
+            send(`*1*0*${this.where}##`);
             this.identifyTimeout = setTimeout(() => {
                 this.identifyTimeout = undefined;
-                if (wasOn) this.controller.sendCommand({ command: `*1*1*${this.where}##`, log: this.log });
+                send(`*1*1*${this.where}##`);
             }, IDENTIFY_BLINK_MS);
         });
 
@@ -163,6 +177,7 @@ export class OwnBlindAccessory extends OwnAccessory {
     constructor(platform: OwnPlatformLike, accessory: PlatformAccessory, config: BlindConfig) {
         super(platform, accessory, config, 'blind');
         this.windowCoveringService = this.initPrimaryService(this.Service.WindowCovering, 'WindowCovering', true);
+        warnMultiDeviceAddress(this.log, 'blind', this.id, config.where ?? String(this.id));
         this.blind = new OwnBlindController(this.controller, this.log, config, accessory.context, (state, persist) => {
             try { this.render(state); } catch (err) {
                 this.log.warn('[%s] Blind HAP update failed: %s', this.id, errorMessage(err));
@@ -428,6 +443,9 @@ export class OwnEnergyAccessory extends OwnAccessory {
         this.watts = 0;
         this.where = config.where ?? String(this.id);
         if (!OwnProtcol.isWhere(this.where)) throw new Error('Energy where must be an OpenWebNet address');
+        if (!OwnProtcol.isEnergyMeterWhere(this.where)) {
+            this.log.warn('[%s] Energy address "%s" is not a WHO 18 power meter (5N) or actuator (7N#0), N = 1..255; set "where" accordingly', this.id, this.where);
+        }
         this.asOutlet = config.asOutlet ?? false;
 
         if (this.asOutlet) {
@@ -620,7 +638,7 @@ export class OwnDoorAccessory extends OwnAccessory {
         if (!this.doorbellEnabled || !this.doorbellService) return;
         // Accept *7*<event>*<addr>## where addr is digits, including '0' broadcast.
         // Skip our own open command's event echo to avoid firing the doorbell on user-initiated opens.
-        const m = packet.match(/^\*7\*(\d+)\*(\d+)##$/);
+        const m = packet.match(/^\*7\*(\d+)\*(\d+)\*?##$/);
         if (!m) return;
         const event = m[1];
         const where = m[2];

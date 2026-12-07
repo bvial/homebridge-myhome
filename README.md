@@ -167,6 +167,11 @@ Add a platform block to your Homebridge `config.json`:
 | `dimmer` | boolean | no | Enable brightness control: OWN levels 2–10 mean 20–100%, in 10% steps. Nonzero targets below 20% use level 2. Extended `1000#WHAT` and DIM 1 state reports are decoded too. |
 | `where` | string | no | Custom raw OWN `WHERE` address (e.g. `"68#4#01"` on a local bus). Defaults to `String(id)`. |
 
+Lights and blinds must use a point-to-point address: two digits `11`–`99`, or
+four digits such as `0012` or `1005`. Single-digit addresses, `00`, `10`, `100`
+(areas), `0` (general) and `#G` (groups) address several devices at once; the
+plugin logs a warning at startup because their state cannot be tracked.
+
 On/off uses the gateway's generic ON/OFF commands. Turning a dimmer back on
 does not impose a new brightness level; its reported level updates HomeKit/Matter.
 An explicit brightness change still sends the corresponding absolute OWN level.
@@ -333,7 +338,7 @@ reads address `311`. Event (`#1`) and status-response (`#0`) variants are suppor
 |-----|------|----------|-------------|
 | `id` | integer | yes | Raw energy address, or stable identifier when `where` is set |
 | `name` | string | no | Display name |
-| `where` | string | no | Raw address override: meters use `5N` (e.g. `51`), energy actuators use `7N#0` (e.g. `71#0`) |
+| `where` | string | no | Raw address override: meters use `5N` (e.g. `51`), energy actuators use `7N#0` (e.g. `71#0`). Other addresses log a warning at startup. |
 | `asOutlet` | boolean | no | Expose as `Outlet` with Eve Consumption characteristic instead of `LightSensor` (default `false`). |
 
 Default mode: light sensor (watts reported as lux). With `asOutlet: true` the meter is exposed as an Outlet whose `In Use` reflects power draw, plus the Eve custom Consumption characteristic for proper Eve.app energy graphing. Polls every 30 s. **Changing this flag at runtime removes the old service.**

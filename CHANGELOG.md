@@ -31,6 +31,20 @@ All notable changes to this project are documented here.
 - Config UI: scenario address `0` and malformed light addresses are rejected;
   blind travel time defaults to 30 s.
 
+- Protocol conformance with the official Legrand OpenWebNet documents:
+  - WHO 4: WHAT 0/1 on a central address is the season, never manual cooling;
+    holiday (`115#P`/`215#P`), vacation (`13xxx`/`23xxx`/`33xxx`, 0..999 days)
+    and memo scenarios (`1201-1216`/`2201-2216`/`3201-3216`) are shown as AUTO;
+    probe antifreeze `102` / thermal protection `202` provide the season;
+    other central status codes are logged as diagnostics.
+  - WHO 2: DIM 10 reports are no longer dropped for priority flags such as `0101`.
+  - WHO 1: a DIM 1 OFF report (level 100) keeps the last brightness; identify on
+    a light that is off uses the 0.5 s timed ON (WHAT 18).
+  - WHO 7: doorbell events with an empty final tag (`*7*N*WHERE*##`) are accepted.
+  - `npm run scan`: a NACK ends the CONFIG scan instead of being listed as a device.
+  - Startup warnings for light/blind area, general or group addresses, and for
+    energy addresses outside `5N` / `7N#0`.
+
 ### Added
 - Door `ringEvents` option: restrict the doorbell to specific WHO 7 event
   codes. Without it, behaviour is unchanged.

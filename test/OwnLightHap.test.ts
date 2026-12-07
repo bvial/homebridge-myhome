@@ -64,6 +64,7 @@ describe('Light acknowledgement and HAP state', () => {
             const f = fixture(t);
             f.device.onData('*1*7*1##');
             f.device.onData('*#1*1*1*100*0##');
+            assert.equal(f.device.snapshot().brightness, 70, 'DIM 1 OFF keeps the last level');
             const writing = f.power.handleSetRequest(true);
             assert.deepEqual(f.sent, ['*1*1*1##']);
             if (reportBeforeAck) f.device.onData('*1*8*1##');

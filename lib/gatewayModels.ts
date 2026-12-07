@@ -1,9 +1,11 @@
-// Model codes from *#13**15## (DIM 15 = Device Type). Codes 2–13 per OWN spec; 200 = F454 (post-2006).
+// Model codes from *#13**15## (DIM 15 = Device Type). Codes 2–13 are listed in WHO 13 p.6-7;
+// 200 = F454 is observed on real gateways, not documented.
 const MODEL_NAMES: Record<number, string> = {
     2: 'MHServer', 4: 'MH200', 6: 'F452', 7: 'F452V',
     11: 'MHServer2', 13: 'H4684', 200: 'F454',
 };
 
+/** Empirical session limits: OpenWebNet documents no maximum number of command sessions. */
 export function recommendedConcurrency(model: string | null): number {
     if (model === null) return 2;
     const code = parseInt(model, 10);

@@ -37,4 +37,29 @@ describe('WHO 4 pure protocol boundary', () => {
             assert.equal(decodeTemperatureReport(packet), null, packet);
         }
     });
+
+    it('decodes central WHAT 0/1 as the season, never as a manual mode (WHO 4 §1.1, §1.7)', () => {
+        assert.deepEqual(decodeTemperatureReport('*4*0*#1##'), { kind: 'season', where: '#1', mode: 'cool' });
+        assert.deepEqual(decodeTemperatureReport('*4*1*#0##'), { kind: 'season', where: '#0', mode: 'heat' });
+    });
+
+    it('decodes holiday, vacation and memo-scenario programmes as AUTO with their season (§1.1, §1.6.11-16)', () => {
+        const auto = (where: string, season?: 'heat' | 'cool') => ({ kind: 'mode', where, mode: 'auto', ...(season ? { season } : {}) });
+        assert.deepEqual(decodeTemperatureReport('*4*115#3*#0##'), auto('#0', 'heat'));
+        assert.deepEqual(decodeTemperatureReport('*4*215#1103*#0##'), auto('#0', 'cool'));
+        assert.deepEqual(decodeTemperatureReport('*4*13002#3103*#0##'), auto('#0', 'heat'));
+        assert.deepEqual(decodeTemperatureReport('*4*23256*#0##'), auto('#0', 'cool'));
+        assert.deepEqual(decodeTemperatureReport('*4*33002#3103*#0##'), auto('#0'));
+        assert.deepEqual(decodeTemperatureReport('*4*1205*#0##'), auto('#0', 'heat'));
+        assert.deepEqual(decodeTemperatureReport('*4*2216*#0##'), auto('#0', 'cool'));
+        assert.deepEqual(decodeTemperatureReport('*4*3201*#0##'), auto('#0'));
+        for (const what of [3000, 22, 23, 24, 30, 31, 40]) assert.equal(decodeTemperatureReport(`*4*${what}*#0##`)?.kind, 'diagnostic', String(what));
+        assert.equal(decodeTemperatureReport('*4*1217*#0##'), null);
+    });
+
+    it('derives the season from probe antifreeze/thermal protection (§1.5.6)', () => {
+        assert.deepEqual(decodeTemperatureReport('*4*102*1##'), { kind: 'season', where: '1', mode: 'heat' });
+        assert.deepEqual(decodeTemperatureReport('*4*202*1##'), { kind: 'season', where: '1', mode: 'cool' });
+        assert.equal(decodeTemperatureReport('*4*302*1##')?.kind, 'diagnostic');
+    });
 });

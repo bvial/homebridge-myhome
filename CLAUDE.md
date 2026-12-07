@@ -105,6 +105,9 @@ The plugin connects to a Legrand gateway over **raw TCP on port 20000** using th
   transmission even when a newer target adopts/waits for that already-sent command.
   Track normal/extended/dimension echoes separately; an old second representation
   must not undo an intervening wall action. Fixtures preserve all ten field traces.
+- **WHO 4 WHAT 0/1**: season only, on probe and central addresses alike (spec §1.1,
+  §1.7); never a manual mode. Probe 102/202 also give the season. Holiday,
+  vacation (0..999 days) and memo-scenario programmes decode as AUTO.
 - **Generic manual thermostat**: WHAT 310 is a typed event. Keep the season separately;
   if missing, query the probe instead of assuming heat/cool or retaining AUTO. Source-tag
   status replies so guarded batches remain usable until a newer command/monitor event.

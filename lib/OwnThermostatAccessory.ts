@@ -65,6 +65,9 @@ export class OwnThermostatAccessory extends OwnAccessory {
         }
         this.zone = config.zone;
         const addresses = temperatureAddresses(config);
+        // WHO 4 §1.2 lists #0 (central unit) and #1..#99 (zone via central unit);
+        // #0#<zone> is the 4-zone central-unit convention kept for compatibility.
+        if (config.where === undefined) this.log.debug('[%s] Thermostat control address defaults to %s; 99-zone central units use "where": "#%s"', this.id, addresses.control, config.zone);
         this.address = addresses.control;
         this.probeAddress = addresses.probe;
         if (!/^#\d+(?:#\d+)?$/.test(this.address)) throw new Error('Thermostat where must be a central or zone address beginning with #');

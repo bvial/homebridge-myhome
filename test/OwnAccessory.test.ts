@@ -180,6 +180,25 @@ describe('OwnLightAccessory', () => {
         }, 600);
     });
 
+    it('identify on a light that is off sends a 0.5 s timed ON (WHO 1 WHAT 18)', () => {
+        platform.sendCommandSpy.calls.length = 0;
+        handler.value = false;
+        accessory.emit('identify', false);
+        const cmds = platform.sendCommandSpy.calls.map((c: unknown[]) => (c[0] as { command: string }).command);
+        assert.deepEqual(cmds, ['*1*18*42##']);
+    });
+
+    it('warns at startup when a light id is an area address (WHO 1 p.8)', () => {
+        const p = makeMockPlatform();
+        const warnings: string[] = [];
+        p.log.warn = ((msg: string) => { warnings.push(msg); }) as typeof p.log.warn;
+        const a = makeMockAccessory();
+        a.addService('AccessoryInformation');
+        const h = new OwnLightAccessory(p as unknown as P, a as unknown as A, { id: 3 });
+        assert.equal(warnings.length, 1);
+        h.destroy();
+    });
+
     it('custom where: commands use where address instead of id', () => {
         const p = makeMockPlatform();
         const a = makeMockAccessory();
@@ -821,6 +840,9 @@ describe("OwnDoorAccessory", () => {
         assert.ok(a.services["Doorbell"], "Doorbell service must be created");
         h.onData("*7*8*93##");
         assert.equal(a.services["Doorbell"].characteristics["ProgrammableSwitchEvent"].value, 0, "SINGLE_PRESS must fire on ring");
+        a.services["Doorbell"].characteristics["ProgrammableSwitchEvent"].value = -1;
+        h.onData("*7*8*93*##");
+        assert.equal(a.services["Doorbell"].characteristics["ProgrammableSwitchEvent"].value, 0, "WHO 7 p.5 event form with an empty final tag");
         h.destroy();
     });
 

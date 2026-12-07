@@ -39,8 +39,17 @@ export function temperatureModeCommand(where: string, mode: 'off' | 'auto'): str
     return `*4*${what}*${where}##`;
 }
 
-const automaticModes = new Set([111, 211, 311, 1101, 1102, 1103, 2101, 2102, 2103, 3101, 3102, 3103]);
 const offModes = new Set([102, 202, 302, 103, 203, 303]);
+/** Central system-status WHATs (§1.1, §1.7.2) that describe neither mode nor season. */
+const centralDiagnostics = new Set([20, 21, 22, 23, 24, 30, 31, 40, 3000, 3100]);
+
+/** §1.1 scheduled families: holiday plans, vacation days (xxx = 0..999) and memo scenarios. */
+function scheduledSeason(what: number): 'heat' | 'cool' | 'generic' | undefined {
+    if (what === 111 || what === 115 || (what >= 1101 && what <= 1103) || (what >= 1201 && what <= 1216) || (what >= 13000 && what <= 13999)) return 'heat';
+    if (what === 211 || what === 215 || (what >= 2101 && what <= 2103) || (what >= 2201 && what <= 2216) || (what >= 23000 && what <= 23999)) return 'cool';
+    if (what === 311 || what === 315 || (what >= 3101 && what <= 3103) || (what >= 3201 && what <= 3216) || (what >= 33000 && what <= 33999)) return 'generic';
+    return undefined;
+}
 const activeValves = new Set(['1', '2', '6', '7', '8']);
 
 /** Pure decoder: callers apply a report only after checking its exact WHERE. */
@@ -91,26 +100,33 @@ export function decodeTemperatureReport(packet: string): TemperatureReport | nul
     if (!where.startsWith('#')) {
         if (temperatureText !== undefined) return null;
         if (what === 0 || what === 1) return { kind: 'season', where, mode: what === 1 ? 'heat' : 'cool' };
-        return [102, 202, 303, 3100].includes(what) ? { kind: 'diagnostic', where, value: `probe mode: ${what}` } : null;
+        // §1.5.6: antifreeze only runs in heating, thermal protection only in conditioning.
+        if (what === 102 || what === 202) return { kind: 'season', where, mode: what === 102 ? 'heat' : 'cool' };
+        return [302, 303, 3100].includes(what) ? { kind: 'diagnostic', where, value: `probe mode: ${what}` } : null;
     }
     if (temperatureText !== undefined) {
         if (/^(110|210)#[01]\d{3}$/.test(fields[1])) {
             return { kind: 'mode', where, mode: what === 110 ? 'heat' : 'cool', temperature: OwnProtcol.decodeTemperature(temperatureText) };
         }
         if (/^310#[01]\d{3}$/.test(fields[1])) return { kind: 'manual-generic', where, temperature: OwnProtcol.decodeTemperature(temperatureText) };
+        // §1.6.13-16: holiday plan 115#P and vacation 13xxx#P carry the program resumed afterwards.
+        if (/^\d+#\d{1,4}$/.test(fields[1]) && (what === 115 || what === 215 || what === 315 || (what >= 13000 && what <= 33999))) {
+            const season = scheduledSeason(what);
+            if (season) return { kind: 'mode', where, mode: 'auto', ...(season !== 'generic' ? { season } : {}) };
+        }
         return null;
     }
     if (offModes.has(what)) {
         const season = what < 200 ? 'heat' : what < 300 ? 'cool' : undefined;
         return { kind: 'mode', where, mode: 'off', ...(season ? { season } : {}) };
     }
-    if (automaticModes.has(what) || (what > 13000 && what <= 13255) || (what > 23000 && what <= 23255)) {
-        const season = what === 111 || (what >= 1101 && what <= 1103) || (what > 13000 && what <= 13255) ? 'heat'
-            : what === 211 || (what >= 2101 && what <= 2103) || (what > 23000 && what <= 23255) ? 'cool' : undefined;
-        return { kind: 'mode', where, mode: 'auto', ...(season ? { season } : {}) };
-    }
+    // §1.1: WHAT 0/1 name the season only. Central addresses are not listed for
+    // them (§1.7.1-2); never treat them as a manual mode.
+    if (what === 0 || what === 1) return { kind: 'season', where, mode: what === 1 ? 'heat' : 'cool' };
+    const season = scheduledSeason(what);
+    if (season) return { kind: 'mode', where, mode: 'auto', ...(season !== 'generic' ? { season } : {}) };
     if (what === 310) return { kind: 'manual-generic', where };
     if (what === 110) return { kind: 'mode', where, mode: 'heat' };
-    if (what === 0 || what === 210) return { kind: 'mode', where, mode: 'cool' };
-    return [20, 21, 3100].includes(what) ? { kind: 'diagnostic', where, value: `central mode: ${what}` } : null;
+    if (what === 210) return { kind: 'mode', where, mode: 'cool' };
+    return centralDiagnostics.has(what) ? { kind: 'diagnostic', where, value: `central mode: ${what}` } : null;
 }

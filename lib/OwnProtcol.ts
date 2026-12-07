@@ -49,6 +49,24 @@ export class OwnProtcol {
     static isWhere(value: unknown): value is string {
         return typeof value === 'string' && /^#?\d+(?:#\d+)*$/.test(value);
     }
+    /**
+     * WHO 1 p.8 / WHO 2 p.10 WHERE table. Single-digit, 0 and #G addresses target
+     * several devices: their state reports do not describe one accessory.
+     */
+    static lightingAddressScope(where: string): 'point' | 'area' | 'general' | 'group' | 'invalid' {
+        const base = where.replace(/#4#(0[1-9]|1[1-5]|[1-9])$/, '');
+        if (base === '0') return 'general';
+        if (/^#(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/.test(base)) return 'group';
+        if (/^(?:00|[1-9]|10|100)$/.test(base)) return 'area';
+        if (/^(?:[1-9][1-9]|00(?:0[1-9]|1[0-5])|10(?:0[1-9]|1[0-5])|0[1-9]1[0-5])$/.test(base)) return 'point';
+        return 'invalid';
+    }
+
+    /** WHO 18 p.4: DIM 113 applies to power meters 5N and actuators 7N#0 (N = 1..255). */
+    static isEnergyMeterWhere(where: string): boolean {
+        return /^(?:5(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])|7(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])#0)$/.test(where);
+    }
+
     static getWhoType(who: string | number): WhoValue | null {
         const whoInt = parseInt(String(who), 10);
         return whoInt === 15 ? WHO.CEN : whoValues.has(whoInt) ? whoInt as WhoValue : null;
@@ -69,7 +87,8 @@ export class OwnProtcol {
         if (dimension) {
             const level = Number(dimension[2]);
             if (level < 100 || level > 200 || Number(dimension[3]) > 255) return null;
-            return { where: dimension[1], on: level > 100, brightness: level - 100 };
+            // WHO 1 p.5: 100 means switching off; keep the last level for the next ON.
+            return level === 100 ? { where: dimension[1], on: false } : { where: dimension[1], on: true, brightness: level - 100 };
         }
         const standard = packet.match(/^\*1\*(?:1000#)?(\d+)(?:#[\d#]+)?\*([\d#]+)##$/);
         if (!standard) return null;
@@ -85,9 +104,12 @@ export class OwnProtcol {
         if (dimension) {
             const status = Number(dimension[2]);
             const position = Number(dimension[3]);
+            const priority = dimension[4];
             const info = Number(dimension[5]);
+            // WHO 2 p.8-9: the priority field holds flags (0/1, p1, p2, p3) whose
+            // digit encoding is unspecified. It must not hide a measured position.
             if (status < 10 || status > 14 || (position > 100 && position !== 255)
-                || Number(dimension[4]) > 7 || ![0, 12, 13, 14, 15].includes(info)) return null;
+                || !(/^[01]{1,4}$/.test(priority) || Number(priority) <= 15)) return null;
             return { where: dimension[1], direction: status === 10 ? 'stopped' : status === 11 || status === 13 ? 'opening' : 'closing',
                 position: position === 255 ? null : position, disabled: [12, 13].includes(info), rejected: info === 14 };
         }

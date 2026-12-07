@@ -26,7 +26,7 @@ describe('OpenWebNet official wire examples', () => {
         assert.equal(brightnessToOwnLevel(1), 2);
         assert.equal(brightnessToOwnLevel(64), 6);
         assert.deepEqual(OwnProtcol.decodeLightState('*#1*68#4#01*1*163*255##'), { where: '68#4#01', on: true, brightness: 63 });
-        assert.deepEqual(OwnProtcol.decodeLightState('*#1*11*1*100*0##'), { where: '11', on: false, brightness: 0 });
+        assert.deepEqual(OwnProtcol.decodeLightState('*#1*11*1*100*0##'), { where: '11', on: false });
         assert.deepEqual(OwnProtcol.decodeLightState('*1*1000#11*11##'), { where: '11', on: true });
         assert.equal(OwnProtcol.decodeLightState('*1*30*11##'), null);
         assert.equal(OwnProtcol.decodeLightState('*#1*11*1*201*0##'), null);
@@ -41,6 +41,10 @@ describe('OpenWebNet official wire examples', () => {
         assert.equal(OwnProtcol.decodeBlindReport('*#2*11*10*10*255*0*0##')?.position, null);
         assert.deepEqual(OwnProtcol.decodeBlindReport('*#2*11*10*10*43*0*14##'), { where: '11', direction: 'stopped', position: 43, disabled: false, rejected: true });
         for (const info of [12, 13]) assert.equal(OwnProtcol.decodeBlindReport(`*#2*11*10*10*43*0*${info}##`)?.disabled, true);
+        // Priority flags (p.8-9) must not discard the measured position or a refusal.
+        assert.deepEqual(OwnProtcol.decodeBlindReport('*#2*11*10*10*43*0101*14##'), { where: '11', direction: 'stopped', position: 43, disabled: false, rejected: true });
+        assert.equal(OwnProtcol.decodeBlindReport('*#2*11*10*10*43*12*0##')?.position, 43);
+        assert.equal(OwnProtcol.decodeBlindReport('*#2*11*10*10*43*2000*0##'), null);
         assert.equal(OwnProtcol.decodeBlindReport('*2*1000#11#0#0*11##')?.direction, 'opening');
     });
     it('addresses a WHO 0 scenario module rather than the unsupported general address', async () => {
@@ -111,5 +115,22 @@ describe('OpenWebNet official wire examples', () => {
         assert.deepEqual(found.map(({ who, where }) => [who, where]), [[18, '51'], [25, '31']]);
         assert.ok(commands.includes('*#18*51*113##'));
         await assert.rejects(runStatusScan(client as OwnClient, Infinity));
+    });
+});
+
+describe('OpenWebNet WHERE tables', () => {
+    it('classifies WHO 1/2 addresses as point, area, general or group (WHO 1 p.8)', () => {
+        for (const where of ['11', '99', '0001', '0015', '1001', '0110', '0915', '41#4#01', '41#4#1']) {
+            assert.equal(OwnProtcol.lightingAddressScope(where), 'point', where);
+        }
+        for (const where of ['00', '3', '10', '100', '4#4#01']) assert.equal(OwnProtcol.lightingAddressScope(where), 'area', where);
+        assert.equal(OwnProtcol.lightingAddressScope('0'), 'general');
+        assert.equal(OwnProtcol.lightingAddressScope('#5'), 'group');
+        for (const where of ['0016', '123', '#300']) assert.equal(OwnProtcol.lightingAddressScope(where), 'invalid', where);
+    });
+
+    it('accepts WHO 18 meters 5N and actuators 7N#0 with N = 1..255 (WHO 18 p.4)', () => {
+        for (const where of ['51', '5255', '71#0', '7255#0']) assert.equal(OwnProtcol.isEnergyMeterWhere(where), true, where);
+        for (const where of ['1', '11', '5256', '71', '51#0']) assert.equal(OwnProtcol.isEnergyMeterWhere(where), false, where);
     });
 });

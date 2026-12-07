@@ -74,6 +74,13 @@ function configScan(): Promise<ConfigDevice[]> {
         conn.on('connected', () => conn.sendPacket(CMD.SCAN));
 
         conn.on('packet', (pkt: string) => {
+            // Intro p.11: a NACK ends the exchange and invalidates what preceded it.
+            if (pkt === PKT.NACK) {
+                if (verbose) console.error('[warn] CONFIG scan refused by the gateway (NACK)');
+                devices.length = 0;
+                finish();
+                return;
+            }
             if (phase === 'INIT') {
                 if (pkt === PKT.ACK) { phase = 'RECV'; conn.sendPacket(CMD.SCAN_ALL); }
                 return;
