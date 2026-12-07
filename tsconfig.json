@@ -7,6 +7,7 @@
 
     "lib": ["ES2022"],
     "useDefineForClassFields": false,
+    "types": ["node"],
     "outDir": "./dist",
     "rootDir": "./",
     "strict": true,

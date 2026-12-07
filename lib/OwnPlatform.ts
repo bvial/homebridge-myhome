@@ -130,7 +130,8 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
         this.Service = api.hap.Service;
         this.Characteristic = api.hap.Characteristic;
         this.HapStatusError = api.hap.HapStatusError;
-        const status = api.hap.HAPStatus as unknown as Partial<Record<string, number>> | undefined;
+        // HAPStatus is a const enum in some Homebridge typings; read the runtime object.
+        const status = (api.hap as unknown as { HAPStatus?: Partial<Record<string, number>> }).HAPStatus;
         this.HAPStatus = {
             NOT_ALLOWED_IN_CURRENT_STATE: status?.NOT_ALLOWED_IN_CURRENT_STATE ?? -70412,
             SERVICE_COMMUNICATION_FAILURE: status?.SERVICE_COMMUNICATION_FAILURE ?? -70402,
