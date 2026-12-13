@@ -782,6 +782,84 @@ describe('OwnPlatform Matter lifecycle', () => {
             assert.deepEqual(platform.cachedAccessories, [cached], 'a config mistake must not delete HomeKit accessories');
         });
     }
+
+    it('respects Homebridge 2.5 bridge HAP/Matter enablement and externalsOnly flags', () => {
+        const run = (expose: 'homekit' | 'matter' | 'both', flags: Record<string, () => boolean>, withMatter = true) => {
+            const errors: string[] = [];
+            const warnings: string[] = [];
+            const log = {
+                ...makeMockPlatform().log,
+                error: (msg: string) => { errors.push(msg); },
+                warn: (msg: string) => { warnings.push(msg); },
+            } as unknown as Logging;
+            const api = Object.assign(makeMockApi(), withMatter ? { matter: {} } : {}, flags);
+            api.on = () => {};
+            const platform = new OwnPlatform(log, {
+                platform: 'MyHome', host: config.host, expose, lights: [{ id: 12 }],
+            }, api as unknown as API);
+            return { platform, api, errors, warnings };
+        };
+
+        // HAP disabled with expose=homekit -> refuses to start cleanly
+        const hapOff = run('homekit', { isHapEnabled: () => false });
+        assert.ok(hapOff.errors.some(m => /HAP bridged publishing is disabled/.test(m)));
+        assert.equal(hapOff.platform.controller, undefined);
+
+        // HAP externalsOnly with expose=homekit -> refuses to start cleanly
+        const hapExt = run('homekit', { isHapEnabled: () => true, isHapExternalsOnly: () => true });
+        assert.ok(hapExt.errors.some(m => /HAP bridged publishing is disabled/.test(m)));
+        assert.equal(hapExt.platform.controller, undefined);
+
+        // Matter externalsOnly with expose=matter -> refuses to start cleanly
+        const matterExt = run('matter', { isMatterEnabled: () => true, isMatterExternalsOnly: () => true });
+        assert.ok(matterExt.errors.some(m => /externalsOnly/.test(m)));
+        assert.equal(matterExt.platform.controller, undefined);
+
+        // Matter externalsOnly with expose=both -> warns and publishes HomeKit only (no Matter bridge)
+        const bothMatterExt = run('both', { isHapEnabled: () => true, isMatterEnabled: () => true, isMatterExternalsOnly: () => true });
+        assert.equal(bothMatterExt.errors.length, 0);
+        assert.ok(bothMatterExt.warnings.some(m => /externalsOnly/.test(m)));
+        assert.equal((bothMatterExt.platform as unknown as { matterBridge?: unknown }).matterBridge, undefined);
+        bothMatterExt.platform.controller.destroy();
+
+        // HAP disabled + Matter enabled with expose=both -> warns and keeps HAP accessories unpublished (virtual)
+        const bothHapOff = run('both', { isHapEnabled: () => false, isMatterEnabled: () => true });
+        assert.equal(bothHapOff.errors.length, 0);
+        assert.ok(bothHapOff.warnings.some(m => /HAP bridged publishing is disabled/.test(m)));
+        bothHapOff.platform.discoverDevices();
+        assert.equal(bothHapOff.api.registered.length, 0, 'no HAP registration when bridge HAP is disabled');
+        assert.equal(bothHapOff.platform.activeHandlers.length, 1);
+        bothHapOff.platform.activeHandlers.forEach(h => h.destroy());
+        bothHapOff.platform.controller.destroy();
+
+        // Neither HAP nor Matter bridged -> refuses to start cleanly
+        const neither = run('both', { isHapEnabled: () => false, isMatterEnabled: () => false }, false);
+        assert.ok(neither.errors.some(m => /neither HAP nor Matter/.test(m)));
+        assert.equal(neither.platform.controller, undefined);
+    });
+
+    it('passes the detected gateway model as hardwareRevision to Matter entries', async () => {
+        const api = Object.assign(makeMockApi(), { matter: {} });
+        const callbacks = new Map<string, () => void>();
+        api.on = (event: string, cb: () => void) => { callbacks.set(event, cb); };
+        const platform = new OwnPlatform(makeMockPlatform().log, {
+            platform: 'MyHome', host: config.host, expose: 'matter', lights: [{ id: 12 }],
+        }, api as unknown as API);
+        let synced: MatterDeviceEntry[] = [];
+        let done!: () => void;
+        const finished = new Promise<void>(resolve => { done = resolve; });
+        (platform as unknown as { matterBridge: { sync(entries: MatterDeviceEntry[]): Promise<void>; destroy(): void } }).matterBridge = {
+            sync: async entries => { synced = entries; done(); },
+            destroy: () => {},
+        };
+        platform.controller.detectGatewayModel = cb => cb('200');
+        platform.controller.startMonitor = () => {};
+        callbacks.get('didFinishLaunching')!();
+        await finished;
+        assert.equal(synced.length, 1);
+        assert.equal(synced[0].hardwareRevision, 'F454 (code 200)');
+        callbacks.get('shutdown')!();
+    });
 });
 
 describe('OwnPlatform.autoDiscover', () => {

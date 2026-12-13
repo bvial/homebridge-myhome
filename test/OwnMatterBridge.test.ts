@@ -59,7 +59,7 @@ class Device implements OwnDevice {
 }
 
 type Update = { UUID: string; cluster: string; state: Record<string, unknown>; partId?: string };
-function fixture() {
+function fixture(version?: '2.4.0' | '2.5.0' | '2.5.1') {
     const registered: MatterAccessory[] = [];
     const removed: MatterAccessory[] = [];
     const persisted: MatterAccessory[] = [];
@@ -70,21 +70,30 @@ function fixture() {
         'OnOffOutlet', 'OnOffLight', 'DimmableLight', 'WindowCovering', 'Thermostat',
         'MotionSensor', 'LeakSensor', 'SmokeSensor', 'ContactSensor', 'ElectricalSensor', 'DoorLock', 'GenericSwitch',
     ].map(name => [name, new DeviceType(name)]));
-    const api = { matter: {
-        deviceTypes,
-        deviceRequirements: {
-            Thermostat: { ThermostatServer: new DeviceType('ThermostatServer') },
-            MotionSensor: { OccupancySensingServer: new DeviceType('OccupancySensingServer') },
+    const api = {
+        ...(version ? {
+            versionGreaterOrEqual: (min: string) => {
+                const rank = (v: string) => v.split('.').map(Number);
+                const a = rank(version), b = rank(min);
+                return a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] >= b[2];
+            },
+        } : {}),
+        matter: {
+            deviceTypes,
+            deviceRequirements: {
+                Thermostat: { ThermostatServer: new DeviceType('ThermostatServer') },
+                MotionSensor: { OccupancySensingServer: new DeviceType('OccupancySensingServer') },
+            },
+            status: { Busy, Timeout, InvalidInState, InvalidAction, Failure, ConstraintError, isMatterProtocolError: (error: unknown) => error instanceof ProtocolError },
+            registerPlatformAccessories: async (_plugin: string, _platform: string, accessories: MatterAccessory[]) => { registered.push(...accessories); await hooks.register?.(); },
+            unregisterPlatformAccessories: async (_plugin: string, _platform: string, accessories: MatterAccessory[]) => { await hooks.unregister?.(); removed.push(...accessories); },
+            updatePlatformAccessories: async (accessories: MatterAccessory[]) => { persisted.push(...accessories); },
+            updateAccessoryState: async (UUID: string, cluster: string, state: Record<string, unknown>, partId?: string) => {
+                await hooks.update?.({ UUID, cluster, state, partId }); updates.push({ UUID, cluster, state, partId });
+            },
+            switch: { emit: async (UUID: string, action: string, options?: { partId?: string }) => { events.push({ UUID, action, partId: options?.partId }); } },
         },
-        status: { Busy, Timeout, InvalidInState, InvalidAction, Failure, ConstraintError, isMatterProtocolError: (error: unknown) => error instanceof ProtocolError },
-        registerPlatformAccessories: async (_plugin: string, _platform: string, accessories: MatterAccessory[]) => { registered.push(...accessories); await hooks.register?.(); },
-        unregisterPlatformAccessories: async (_plugin: string, _platform: string, accessories: MatterAccessory[]) => { await hooks.unregister?.(); removed.push(...accessories); },
-        updatePlatformAccessories: async (accessories: MatterAccessory[]) => { persisted.push(...accessories); },
-        updateAccessoryState: async (UUID: string, cluster: string, state: Record<string, unknown>, partId?: string) => {
-            await hooks.update?.({ UUID, cluster, state, partId }); updates.push({ UUID, cluster, state, partId });
-        },
-        switch: { emit: async (UUID: string, action: string, options?: { partId?: string }) => { events.push({ UUID, action, partId: options?.partId }); } },
-    } };
+    };
     const log = { error: () => {}, warn: () => {} } as unknown as Logging;
     const bridge = new OwnMatterBridge(api as unknown as API, log);
     const entry = (kind: DeviceKind, config: Record<string, unknown> = {}, state: Partial<DeviceState> = {}, UUID: string = kind): MatterDeviceEntry & { device: Device } => {
@@ -98,7 +107,8 @@ function fixture() {
 function command(accessory: MatterAccessory, cluster: string, name: string, args?: unknown, partId?: string): Promise<void> {
     return Promise.resolve().then(() => {
         const target = partId ? accessory.parts?.find(part => part.id === partId) : accessory;
-        if (cluster === 'levelControl') {
+        const handlers = target?.handlers as unknown as Record<string, Record<string, (args?: unknown) => void | Promise<void>>>;
+        if (cluster === 'levelControl' && !handlers?.levelControl?.[name]) {
             const Base = (target?.deviceType as unknown as DeviceType).behaviors.levelControl as BehaviorType;
             const behavior = new Base();
             const values = args as Record<string, unknown> | undefined;
@@ -110,7 +120,6 @@ function command(accessory: MatterAccessory, cluster: string, name: string, args
             if (name.startsWith('stop')) return behavior.stopLogic();
             assert.fail(`Missing level command ${name}`);
         }
-        const handlers = target?.handlers as unknown as Record<string, Record<string, (args?: unknown) => void | Promise<void>>>;
         assert.equal(typeof handlers?.[cluster]?.[name], 'function', `Missing ${partId ?? ''}/${cluster}.${name}`);
         return handlers[cluster][name](args);
     });
@@ -326,6 +335,36 @@ describe('OwnMatterBridge lifecycle', () => {
         await settle();
         await command(restored.registered[0], 'onOff', 'off', undefined, 'programme');
         assert.deepEqual(device.device.commands, [{ type: 'mode', value: 'cool' }]);
+    });
+
+    it('uses standard LevelControl handlers and restores dimmers in place on Homebridge 2.5.1+', async t => {
+        const f = fixture('2.5.1'); t.after(() => f.bridge.destroy());
+        const dimmer = { ...f.entry('light', { dimmer: true }, { on: true, brightness: 50 }), hardwareRevision: 'F454 (code 200)' };
+        await f.bridge.sync([dimmer]);
+        const accessory = f.registered[0];
+        assert.equal(accessory.hardwareRevision, 'F454 (code 200)');
+        const levelHandlers = (accessory.handlers as Record<string, Record<string, unknown>>).levelControl;
+        assert.deepEqual(Object.keys(levelHandlers).sort(), [
+            'move', 'moveToLevel', 'moveToLevelWithOnOff', 'moveWithOnOff',
+            'step', 'stepWithOnOff', 'stop', 'stopWithOnOff',
+        ]);
+        await command(accessory, 'levelControl', 'moveToLevelWithOnOff', { level: 254 });
+        await command(accessory, 'levelControl', 'stepWithOnOff', { stepMode: 1, stepSize: 127 });
+        await command(accessory, 'levelControl', 'moveWithOnOff', { moveMode: 0, rate: null });
+        await command(accessory, 'levelControl', 'stopWithOnOff');
+        assert.deepEqual(dimmer.device.commands, [
+            { type: 'brightness', value: 100 },
+            { type: 'brightness', value: 50 },
+            { type: 'brightness', value: 100 },
+        ]);
+        const cached = { ...accessory, context: JSON.parse(JSON.stringify(accessory.context)) };
+        f.bridge.destroy();
+
+        const restored = fixture('2.5.1'); t.after(() => restored.bridge.destroy());
+        const restoredDimmer = restored.entry('light', { dimmer: true }, { on: true, brightness: 50 });
+        restored.bridge.configureAccessory(cached);
+        await restored.bridge.sync([restoredDimmer]);
+        assert.equal(restored.removed.length, 0, 'Homebridge 2.5.1+ restores dimmers in place without losing endpoint identity');
     });
 
     it('retains the manual mode when a live thermostat controller is replaced', async t => {

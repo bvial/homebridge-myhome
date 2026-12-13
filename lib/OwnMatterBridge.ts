@@ -10,6 +10,7 @@ export interface MatterDeviceEntry {
     config: Record<string, unknown>;
     device: OwnDevice;
     context: Record<string, unknown>;
+    hardwareRevision?: string;
 }
 
 type ClusterStates = Record<string, Record<string, unknown>>;
@@ -57,6 +58,7 @@ const matterText = (value: string, maxBytes = 32): string => {
 export class OwnMatterBridge {
     private readonly matter: MatterAPI | undefined;
     private readonly restoresComposedTypes: boolean;
+    private readonly hasFullLevelControlHandlers: boolean;
     private readonly cached = new Map<string, MatterAccessory>();
     private readonly live = new Map<string, LiveDevice>();
     // Endpoint reconstruction can succeed at unregistering but fail at registering.
@@ -68,6 +70,7 @@ export class OwnMatterBridge {
     constructor(api: API, private readonly log: Logging) {
         this.matter = api.matter;
         this.restoresComposedTypes = api.versionGreaterOrEqual?.('2.5.0') ?? false;
+        this.hasFullLevelControlHandlers = api.versionGreaterOrEqual?.('2.5.1') ?? false;
     }
 
     configureAccessory(accessory: MatterAccessory): void {
@@ -122,10 +125,11 @@ export class OwnMatterBridge {
             if (cached) {
                 const context = cached.context as { kind?: unknown; matterSignature?: string; deviceContext?: { type?: unknown; device?: Record<string, unknown> } } | undefined;
                 const cachedSignature = context?.matterSignature ?? descriptorSignature(context?.kind ?? context?.deviceContext?.type, context?.deviceContext?.device ?? {});
-                // Homebridge 2.5 restores composed features in place. Older
-                // versions need reconstruction; custom LevelControl classes
-                // still need it on all versions to reattach their device hooks.
-                const rebuild = (entry.kind === 'light' && entry.config.dimmer)
+                // Homebridge 2.5.0 restores composed features in place. Homebridge 2.5.1
+                // also forwards all eight LevelControl commands through standard handlers,
+                // so dimmers no longer need custom behavior classes or reconstruction
+                // (which would erase their stored endpoint number and uniqueId on 2.5.1).
+                const rebuild = (!this.hasFullLevelControlHandlers && entry.kind === 'light' && entry.config.dimmer)
                     || (!this.restoresComposedTypes && (entry.kind === 'thermostat'
                         || (entry.kind === 'contact' && entry.config.sensorType === 'occupancy')));
                 if (signature !== cachedSignature || rebuild) {
@@ -164,6 +168,7 @@ export class OwnMatterBridge {
                 UUID: entry.UUID, displayName: matterText(initial.name || 'MyHome'),
                 manufacturer: 'Legrand / BTicino', model: `MyHome ${entry.kind}`,
                 serialNumber: matterText(entry.UUID.replace(/-/g, '')), firmwareRevision: PLUGIN_VERSION,
+                ...(entry.hardwareRevision ? { hardwareRevision: matterText(entry.hardwareRevision, 64) } : {}),
                 context: { kind: entry.kind, deviceContext: { ...entry.context }, manualMode, matterSignature: signature },
                 deviceType: this.matter!.deviceTypes.OnOffOutlet,
             },
@@ -196,7 +201,32 @@ export class OwnMatterBridge {
                     toggle: () => { this.stopDimming(record); return run({ type: 'power', value: !entry.device.snapshot().on }); },
                 };
                 if (entry.config.dimmer) {
-                    accessory.deviceType = this.dimmerType(record);
+                    if (this.hasFullLevelControlHandlers) {
+                        const actions = this.dimmerActions(record);
+                        // Homebridge 2.5.1+ forwards all eight LevelControl commands via handlers.
+                        // Re-queue actual hardware state after move/stop so matter.js's immediate
+                        // super.move() jump cannot linger if stopped before the first bus tick.
+                        (accessory.handlers as Record<string, Record<string, unknown>>).levelControl = {
+                            moveToLevel: (args?: { level?: number }) => actions.level(args?.level, false),
+                            moveToLevelWithOnOff: (args?: { level?: number }) => actions.level(args?.level, true),
+                            move: (args?: { moveMode?: number; rate?: number | null }) => {
+                                const result = actions.move(args?.moveMode, args?.rate ?? null, false);
+                                if (args?.rate != null) this.queueState(record, entry.device.snapshot(), true);
+                                return result;
+                            },
+                            moveWithOnOff: (args?: { moveMode?: number; rate?: number | null }) => {
+                                const result = actions.move(args?.moveMode, args?.rate ?? null, true);
+                                if (args?.rate != null) this.queueState(record, entry.device.snapshot(), true);
+                                return result;
+                            },
+                            step: (args?: { stepMode?: number; stepSize?: number }) => actions.step(args?.stepMode, args?.stepSize, false),
+                            stepWithOnOff: (args?: { stepMode?: number; stepSize?: number }) => actions.step(args?.stepMode, args?.stepSize, true),
+                            stop: () => { actions.stop(); this.queueState(record, entry.device.snapshot(), true); },
+                            stopWithOnOff: () => { actions.stop(); this.queueState(record, entry.device.snapshot(), true); },
+                        };
+                    } else {
+                        accessory.deviceType = this.dimmerType(record);
+                    }
                 }
                 break;
             case 'blind':
@@ -297,25 +327,29 @@ export class OwnMatterBridge {
         }
     }
 
-    private dimmerType(record: LiveDevice): MatterAccessory['deviceType'] {
-        const type = this.matter!.deviceTypes.DimmableLight;
-        const Base = type.behaviors.levelControl;
-        const actions = {
-            level: (value: number, withOnOff: boolean) => this.setLevel(record, value, withOnOff),
-            move: (direction: number, rate: number | null, withOnOff: boolean) => {
+    private dimmerActions(record: LiveDevice) {
+        return {
+            level: (value: number | undefined, withOnOff: boolean) => this.setLevel(record, value, withOnOff),
+            move: (direction: number | undefined, rate: number | null, withOnOff: boolean) => {
                 const selected = this.numberInRange(direction, 0, 1);
                 // With no defaultMoveRate configured, null means an immediate
                 // move to the end of the range in the standard Matter behavior.
                 if (rate == null) return this.setLevel(record, selected === 0 ? 254 : 0, withOnOff);
                 return this.startDimming(record, selected, rate, withOnOff);
             },
-            step: (direction: number, amount: number, withOnOff: boolean) => {
+            step: (direction: number | undefined, amount: number | undefined, withOnOff: boolean) => {
                 const sign = this.numberInRange(direction, 0, 1) === 0 ? 1 : -1;
                 const delta = this.numberInRange(amount, 0, 254);
                 return this.setLevel(record, clamp(level(record.entry.device.snapshot().brightness) + sign * delta, 0, 254), withOnOff);
             },
             stop: () => { this.assertUsable(record); this.stopDimming(record); },
         };
+    }
+
+    private dimmerType(record: LiveDevice): MatterAccessory['deviceType'] {
+        const type = this.matter!.deviceTypes.DimmableLight;
+        const Base = type.behaviors.levelControl;
+        const actions = this.dimmerActions(record);
         // Public behavior logic hooks cover both ordinary and WithOnOff variants.
         // Homebridge's handler wrapper only forwards five of these eight commands.
         // State is published from the shared controller, so no second transition
@@ -591,9 +625,12 @@ export class OwnMatterBridge {
         const context = { kind: record.entry.kind, deviceContext: { ...record.entry.context }, manualMode: record.manualMode, matterSignature: record.signature };
         const contextJSON = JSON.stringify(context);
         const displayName = matterText(state.name || 'MyHome');
-        if (contextJSON !== record.contextJSON || record.accessory.displayName !== displayName) {
+        const hardwareRevision = record.entry.hardwareRevision ? matterText(record.entry.hardwareRevision, 64) : undefined;
+        if (contextJSON !== record.contextJSON || record.accessory.displayName !== displayName || record.accessory.hardwareRevision !== hardwareRevision) {
             record.accessory.context = context;
             record.accessory.displayName = displayName;
+            if (hardwareRevision !== undefined) record.accessory.hardwareRevision = hardwareRevision;
+            else delete record.accessory.hardwareRevision;
             for (const part of record.accessory.parts ?? []) {
                 if (part.id === 'programme') part.displayName = matterText(`${displayName} Programme automatique`, 64);
                 else if (part.id === 'doorbell') part.displayName = matterText(`${displayName} Sonnette`, 64);

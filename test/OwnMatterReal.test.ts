@@ -135,9 +135,14 @@ async function fixture(t: TestContext) {
     return {
         get bridge() { return bridge; }, entry, state, settle, accessories,
         restoresComposedTypes: api.versionGreaterOrEqual('2.5.0'),
+        hasFullLevelControlHandlers: api.versionGreaterOrEqual('2.5.1'),
         command: (entry: MatterDeviceEntry, cluster: string, command: string, args?: Record<string, unknown>, partId?: string) =>
             stateManager.triggerCommand(entry.UUID, cluster, command, cluster === 'levelControl' ? { optionsMask: {}, optionsOverride: {}, ...args } : args, partId),
-        write: (entry: MatterDeviceEntry, cluster: string, attributes: Record<string, unknown>) => stateManager.updateAccessoryState(entry.UUID, cluster, attributes),
+        // Write directly to the endpoint to simulate a Matter controller attribute write.
+        // Homebridge 2.5.1+ marks stateManager.updateAccessoryState as a plugin update so
+        // it no longer echoes back into plugin handlers.
+        write: (entry: MatterDeviceEntry, cluster: string, attributes: Record<string, unknown>) =>
+            (accessories.get(entry.UUID)!.endpoint as unknown as { set(values: Record<string, unknown>): Promise<void> }).set({ [cluster]: attributes }),
         restore: async (entries: MatterDeviceEntry[]) => {
             bridge.destroy();
             bridge = new OwnMatterBridge(api, log);
@@ -414,7 +419,11 @@ describe('OwnMatterBridge with real Homebridge Matter endpoints', { timeout: 300
         await f.restore([dimmer, thermostat]);
         await f.settle();
         assert.equal(f.accessories.get(dimmer.UUID)!.endpoint!.number, number);
-        assert.ok(f.accessories.get(dimmer.UUID)!.endpoint !== dimmerEndpoint, 'custom LevelControl must be reconstructed on every supported Homebridge version');
+        if (f.hasFullLevelControlHandlers) {
+            assert.ok(f.accessories.get(dimmer.UUID)!.endpoint === dimmerEndpoint, 'Homebridge 2.5.1+ restores dimmers in place with standard LevelControl handlers');
+        } else {
+            assert.ok(f.accessories.get(dimmer.UUID)!.endpoint !== dimmerEndpoint, 'custom LevelControl must be reconstructed before Homebridge 2.5.1');
+        }
         assert.equal(f.accessories.get(thermostat.UUID)!.endpoint!.number, thermostatNumber);
         assert.equal(f.accessories.get(thermostat.UUID)!._parts![0].endpoint!.number, programmeNumber);
         const command = async (name: string, args?: Record<string, unknown>) => { await f.command(dimmer, 'levelControl', name, args); await f.settle(); };

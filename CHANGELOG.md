@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Homebridge 2.5.0+ bridge mode detection:** inspect `isHapEnabled()`,
+  `isHapExternalsOnly()`, `isMatterEnabled()` and `isMatterExternalsOnly()`
+  (with Homebridge 2.4 fallbacks) so bridges with HAP disabled or protocols in
+  `externalsOnly` mode warn or refuse to start cleanly instead of silently
+  publishing dropped bridged accessories.
+- **Homebridge 2.5.1+ Matter dimmers:** use standard `handlers.levelControl` for
+  all eight commands and restore cached dimmer endpoints in place, preserving
+  their Matter endpoint number and `uniqueId`. Older Homebridge versions keep
+  the custom `LevelControl` behavior path.
+- Propagate the detected gateway model to `MatterAccessory.hardwareRevision`.
+- CI now tests against Homebridge `2.4.0`, `2.5.0` and `2.5` (latest 2.5.x).
+
 ## [0.6.0-beta.1] — 2026-12-07
 
 Beta for field testing on an F454: three behaviour changes come from the

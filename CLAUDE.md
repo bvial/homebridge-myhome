@@ -61,11 +61,14 @@ when no HAP cache is available. Matter descriptors are registered after discover
 and before starting the monitor. Snapshot updates are deferred outside Matter
 command transactions, and shutdown prevents pending startup work from reconnecting.
 
-Dimmers compose the public LevelControl behavior and override its command logic
-hooks, including the WithOnOff variants that Homebridge 2.4 does not forward through
-its handler registry. Do not also register `handlers.levelControl`: Homebridge would
-replace the composed behavior. Cached dimmer endpoints must be reconstructed to
-restore these hooks because Homebridge compares behavior keys rather than classes.
+On Homebridge < 2.5.1, dimmers compose the public LevelControl behavior and
+override its command logic hooks, including the WithOnOff variants that older
+Homebridge versions do not forward through their handler registry (do not also
+register `handlers.levelControl` there, or Homebridge would replace the composed
+behavior; cached dimmer endpoints must be reconstructed to restore these hooks).
+On Homebridge >= 2.5.1, dimmers use standard `handlers.levelControl` for all
+eight commands and restore in place without losing their endpoint number or
+`uniqueId`.
 
 Thermostat `matterMode` (`heat`, `cool`, `both`; default `heat`) selects Matter
 capabilities. MyHome's scheduled `auto` mode is exposed as a separate programme
@@ -141,9 +144,12 @@ The plugin connects to a Legrand gateway over **raw TCP on port 20000** using th
   probe address that the controller queries; never strip `#` globally.
 
 - **Matter restoration**: Homebridge >= 2.5.0 restores composed thermostat/occupancy
-  features in place. Detect it via `api.versionGreaterOrEqual`, preserving the 2.4
-  reconstruction path. Custom dimmer LevelControl classes still require reconstruction
-  on both versions; behavior-key/feature checks cannot compare their device hooks.
+  features in place; Homebridge >= 2.5.1 also restores dimmers in place using
+  standard `handlers.levelControl` for all eight commands. Detect both via
+  `api.versionGreaterOrEqual`, preserving the older reconstruction paths. Bridge
+  HAP/Matter enablement and `externalsOnly` flags (`isHapEnabled`,
+  `isHapExternalsOnly`, `isMatterEnabled`, `isMatterExternalsOnly`) are checked
+  with 2.4-safe fallbacks.
 
 - **`OwnLightAccessory`**: WHAT 2..10 means 20..100% (WHO 1 v1.2), not a remapped 1..100% scale. DIM 1 reports level 100..200 plus speed; subtract 100. Decode via `OwnProtcol.decodeLightState`, including `1000#WHAT`, and filter the exact WHERE. Relative/timed WHATs must not become brightness levels. Later bus observations take precedence over ACK fallback; HAP writes reassert the actual level after commit.
 - **`OwnBlindAccessory`**: HAP facade over one `OwnBlindController`; Matter calls the same facade. `timeUp`/`timeDown` fall back to `time`. Position is fractional and monotonic-time-based, not callback-count-based. Each target replaces unsent older commands using generation guards, including after TCP handshake. STOP uses reserved capacity and priority, preserving per-device ordering. Monitor STOPs override automatic movement unless correlated with a sent STOP or a completed full run; status-channel replies never mask monitor events. Timed calibration (`always`, `whenUnknown`, `manual`) requires an uninterrupted full closing duration including slat time and either its natural end-stop or an acknowledged safety STOP. `calibrateOnStart` retains its legacy meaning when the new policy is absent. `blindState` holds confidence/timestamp/dirty marker, `blindPosition` remains for migration. Start/STOP persistence is immediate; intermediate checkpoints are batched. Timed partial targets use the last estimate even when confidence is unknown; only an explicit DIM 10 position 255 prevents them. Reference courses are reserved for calibration and endpoint targets, never partial targets. Direction mapping remains `*2*1*` = opening, `*2*2*` = closing. Tests inject the clock and exercise public commands/events, not obsolete timer flags.

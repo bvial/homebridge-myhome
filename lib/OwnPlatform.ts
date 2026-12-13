@@ -87,6 +87,7 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
     private readonly pendingPersistence = new Set<PlatformAccessory>();
     private persistenceTimer?: ReturnType<typeof setTimeout>;
     private hardwareRevision?: string;
+    private readonly hapBridged: boolean;
     private readonly config: Required<Omit<MyHomeConfig, 'host' | 'maxConcurrent' | 'password'>> & { host?: string; password?: string; maxConcurrent?: number };
 
     constructor(
@@ -124,22 +125,47 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
         this.cachedAccessories = [];
         this.activeHandlers = [];
         this.staggerTimers = [];
-        if (api.matter) this.matterBridge = new OwnMatterBridge(api, log);
+
+        // Homebridge 2.5+ exposes bridge-level HAP enablement and externalsOnly
+        // mode (#4037). This plugin publishes bridged platform accessories, so
+        // externalsOnly on a protocol means bridged accessories are not served there.
+        const bridgeApi = api as API & {
+            isHapEnabled?: () => boolean;
+            isHapExternalsOnly?: () => boolean;
+            isMatterEnabled?: () => boolean;
+            isMatterExternalsOnly?: () => boolean;
+        };
+        const hapBridged = (bridgeApi.isHapEnabled?.() ?? true) && !(bridgeApi.isHapExternalsOnly?.() ?? false);
+        const matterExternalsOnly = bridgeApi.isMatterExternalsOnly?.() ?? false;
+        const matterBridged = Boolean(api.matter) && (bridgeApi.isMatterEnabled?.() ?? true) && !matterExternalsOnly;
+        this.hapBridged = hapBridged;
+        if (matterBridged) this.matterBridge = new OwnMatterBridge(api, log);
 
         // Homebridge does not catch platform constructor errors: throwing here would
         // stop the whole bridge. Refuse to start and keep cached accessories instead.
         const configError = !['homekit', 'matter', 'both'].includes(this.config.expose)
             ? 'expose must be homekit, matter or both'
-            : this.config.expose === 'matter' && !api.matter
-                ? 'enable Matter on this Homebridge bridge before using expose=matter'
-                : undefined;
+            : this.config.expose === 'matter' && !matterBridged
+                ? (matterExternalsOnly
+                    ? 'Matter is in externalsOnly mode on this Homebridge bridge; bridged accessories cannot be published with expose=matter'
+                    : 'enable Matter on this Homebridge bridge before using expose=matter')
+                : this.config.expose === 'homekit' && !hapBridged
+                    ? 'HAP bridged publishing is disabled on this Homebridge bridge; enable HAP or set expose="matter"'
+                    : this.config.expose === 'both' && !hapBridged && !matterBridged
+                        ? 'neither HAP nor Matter bridged publishing is enabled on this Homebridge bridge'
+                        : undefined;
         if (configError) {
             this.log.error(`homebridge-myhome: ${configError} — plugin will not start`);
             this.stopped = true;
             return;
         }
-        if (this.config.expose === 'both' && !api.matter) {
-            this.log.warn('Matter is disabled on this bridge; only HomeKit accessories will be published.');
+        if (this.config.expose === 'both' && !matterBridged) {
+            this.log.warn(matterExternalsOnly
+                ? 'Matter is in externalsOnly mode on this bridge; only HomeKit accessories will be published.'
+                : 'Matter is disabled on this bridge; only HomeKit accessories will be published.');
+        }
+        if (this.config.expose === 'both' && !hapBridged) {
+            this.log.warn('HAP bridged publishing is disabled on this bridge; only Matter accessories will be published.');
         }
 
         if (!this.config.host) {
@@ -239,7 +265,7 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
     }
 
     private get exposesHomeKit(): boolean {
-        return this.config.expose !== 'matter';
+        return this.config.expose !== 'matter' && this.hapBridged !== false;
     }
 
     private async finishDiscovery(ctrl: OwnClient): Promise<void> {
@@ -252,6 +278,7 @@ export class OwnPlatform implements DynamicPlatformPlugin, OwnPlatformLike {
                 config: handler.accessory.context.device as Record<string, unknown>,
                 context: handler.accessory.context,
                 device: handler,
+                hardwareRevision: this.hardwareRevision,
             }));
             await this.matterBridge.sync(devices);
         }
